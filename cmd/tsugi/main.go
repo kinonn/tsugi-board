@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -10,12 +9,16 @@ import (
 	"strconv"
 	"strings"
 
+	"tsugi-board/internal/cli"
 	"tsugi-board/internal/config"
 	"tsugi-board/internal/httpapi"
 	"tsugi-board/internal/mcpserver"
 	"tsugi-board/internal/service"
 	"tsugi-board/internal/store"
 )
+
+// version is set at build time via -ldflags "-X main.version=<semver>".
+var version = "dev"
 
 func newHandler(cfg config.Config, st *store.Store) http.Handler {
 	svc := service.New(st)
@@ -30,11 +33,24 @@ func newHandler(cfg config.Config, st *store.Store) http.Handler {
 	return httpapi.New(st, svc, apiCfg)
 }
 
+func isServerInvocation(args []string) bool {
+	if len(args) == 0 {
+		return true
+	}
+	if args[0] == "serve" {
+		return true
+	}
+	if args[0] == "--version" || args[0] == "--server" || strings.HasPrefix(args[0], "--server=") {
+		return false
+	}
+	// Remaining leading flags belong to the server config (Task 1 flags).
+	return strings.HasPrefix(args[0], "-")
+}
+
 func main() {
-	if len(os.Args) > 1 && os.Args[1] != "serve" && !strings.HasPrefix(os.Args[1], "-") {
-		// Client subcommands are not part of Task 4.
-		fmt.Fprintf(os.Stderr, "usage: tsugi [serve] [--port N] [--listen ADDR] [--data-dir DIR]\n")
-		os.Exit(2)
+	args := os.Args[1:]
+	if !isServerInvocation(args) {
+		os.Exit(cli.Main(args, os.Stdout, os.Stderr, os.Getenv, version))
 	}
 	cfg, err := config.Load()
 	if err != nil {

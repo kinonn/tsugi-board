@@ -1,0 +1,107 @@
+{
+  "tasks": [
+    {
+      "id": 10,
+      "project": "zeta",
+      "number": 1,
+      "ref": "zeta#1",
+      "title": "First zeta",
+      "description": "Zeta description",
+      "status": "todo",
+      "tags": [
+        "bug",
+        "ui"
+      ],
+      "human": false,
+      "comments": 2,
+      "images": 2,
+      "priority": "P1",
+      "created_at": "2026-01-02T03:04:05Z",
+      "updated_at": "2026-01-02T03:05:05Z"
+    },
+    {
+      "id": 12,
+      "project": "zeta",
+      "number": 2,
+      "ref": "zeta#2",
+      "title": "Zeta doing",
+      "status": "doing",
+      "human": true,
+      "comments": 1,
+      "created_at": "2026-01-02T03:08:05Z",
+      "updated_at": "2026-01-02T03:09:05Z"
+    },
+    {
+      "id": 14,
+      "project": "zeta",
+      "number": 3,
+      "ref": "zeta#3",
+      "title": "Zeta closed",
+      "status": "closed",
+      "human": false,
+      "created_at": "2026-01-02T03:12:05Z",
+      "updated_at": "2026-01-02T03:13:05Z"
+    },
+    {
+      "id": 11,
+      "project": "alpha",
+      "number": 1,
+      "ref": "alpha#1",
+      "title": "Alpha todo",
+      "status": "todo",
+      "human": false,
+      "created_at": "2026-01-02T03:06:05Z",
+      "updated_at": "2026-01-02T03:07:05Z"
+    },
+    {
+      "id": 13,
+      "project": "alpha",
+      "number": 2,
+      "ref": "alpha#2",
+      "title": "Alpha done",
+      "status": "done",
+      "human": false,
+      "comments": 1,
+      "created_at": "2026-01-02T03:10:05Z",
+      "updated_at": "2026-01-02T03:11:05Z"
+    }
+  ],
+  "comments": {
+    "alpha#1": [],
+    "alpha#2": [
+      {
+        "id": 103,
+        "task_id": 13,
+        "body": "Done!",
+        "author": "carol",
+        "created_at": "2026-01-06T00:00:00Z"
+      }
+    ],
+    "zeta#1": [
+      {
+        "id": 100,
+        "task_id": 10,
+        "body": "Looks good",
+        "author": "alice",
+        "created_at": "2026-01-03T00:00:00Z"
+      },
+      {
+        "id": 101,
+        "task_id": 10,
+        "body": "Ship it",
+        "author": "bob",
+        "created_at": "2026-01-04T00:00:00Z"
+      }
+    ],
+    "zeta#2": [
+      {
+        "id": 102,
+        "task_id": 12,
+        "body": "Waiting on review",
+        "author": "agent",
+        "created_at": "2026-01-05T00:00:00Z"
+      }
+    ],
+    "zeta#3": []
+  }
+}
