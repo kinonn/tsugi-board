@@ -1,0 +1,11 @@
+# Local runtime data
+/data/
+/images/
+*.db
+*.db-wal
+*.db-shm
+
+# Build outputs
+/tsugi
+*.test
+*.out
