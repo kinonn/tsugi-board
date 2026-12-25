@@ -1,0 +1,145 @@
+# TsugiBoard
+
+TsugiBoard is a server-first kanban board for one always-on machine (such as a
+Raspberry Pi): a human uses the browser while coding agents use the same tasks
+over MCP or REST. It ships as one Go binary inside a small non-root container,
+with SQLite and uploaded images kept in a single Docker volume.
+
+> **No authentication — read this first.** Anyone who can reach the server port
+> can read and write every project, task, comment, image, and the MCP endpoint.
+> Run it only on a trusted LAN or Tailscale tailnet, and bind the published port
+> to that interface rather than the public internet.
+
+## Quick start
+
+Requires Docker with the Compose plugin. On the Pi or any Linux host:
+
+```sh
+docker compose up -d --build
+docker compose logs -f
+```
+
+Open the board at `http://localhost:4242/` (or `http://<host>:4242/`). The
+defaults are Backlog off, Closed off, Priority on. To publish a different host
+port, set `TSUGI_PORT` in the shell (for example `TSUGI_PORT=8080 docker compose
+up -d`); the container always listens on 4242 internally.
+
+Recommended hardening for the `ports:` line in `compose.yaml`: replace the
+default host binding with your LAN or Tailscale address, for example
+`"192.168.1.50:4242:4242"` or `"100.x.y.z:4242:4242"`.
+
+- **Web UI:** `http://<host>:4242/`
+- **MCP endpoint (Streamable HTTP):** `http://<host>:4242/mcp`
+- **REST API + OpenAPI:** `http://<host>:4242/api/*`, spec at
+  `http://<host>:4242/api-docs`
+- **Health:** `http://<host>:4242/healthz` returns `ok`; the container
+  `HEALTHCHECK` runs the hidden `tsugi healthcheck` subcommand because the
+  runtime image has no shell or curl.
+
+Stop without deleting data: `docker compose down`. The named volume
+`tsugi-board-data` is mounted at `/data` and holds the SQLite database and
+`images/`. The container runs as the distroless `nonroot` user (uid/gid 65534);
+the named volume is initialised with that ownership, but a host bind mount
+needs `chown -R 65534:65534 <dir>` first.
+
+### Connect agents
+
+Point your MCP client at `http://<host>:4242/mcp`. The `tsugi` CLI prints
+ready-to-paste snippets for Claude Code, Codex, and Gemini CLI:
+
+```sh
+# Build the thin client locally, or download a release binary.
+go build -o tsugi ./cmd/tsugi
+./tsugi mcp --server http://192.168.1.50:4242
+
+# Or run the client binary inside the container (no shell needed):
+docker compose exec tsugi-board /tsugi mcp --server http://192.168.1.50:4242
+```
+
+The server exposes exactly six MCP tools: `list_projects`, `list_tasks`,
+`get_task`, `next_task`, `add_task`, `update_task`. There is no stdio MCP
+mode. See [`docs/agent-guide.md`](docs/agent-guide.md) for tool-by-tool usage,
+handoff comments, filters, events, and visibility rules.
+
+### CLI
+
+`tsugi` is also a thin HTTP client for workstations (server URL from
+`--server`, else `TSUGI_SERVER_URL`, else `http://localhost:4242`):
+
+```sh
+./tsugi --server http://192.168.1.50:4242 add "Fix login" -p api --tags bug --priority P1
+./tsugi --server http://192.168.1.50:4242 export -f md -o board.md
+./tsugi --server http://192.168.1.50:4242 export -f json -o board.json
+./tsugi --version
+```
+
+Release CI builds `tsugi` binaries for linux/darwin on arm64/amd64. With no
+arguments (`tsugi` or `tsugi serve`) the binary runs the server.
+
+## Backup and restore
+
+Backup is a copy of the `tsugi-board-data` volume. Stop the service for a
+consistent snapshot:
+
+```sh
+docker compose down
+docker run --rm -v tsugi-board-data:/data -v "$PWD":/backup alpine \
+  tar czf /backup/tsugi-board-backup.tgz -C /data .
+```
+
+Restore into an empty volume with the same command swapping the mount roles
+(extract the archive into `/data`), then `docker compose up -d`. Data survives
+container recreation and image upgrades; `docker compose down -v` deletes the
+volume.
+
+## Configuration
+
+Server config comes from defaults, an optional JSON file (`TSUGI_CONFIG` or
+`--config`), then `TSUGI_*` environment variables (env wins over file), and
+finally explicit command-line flags. In the container, the data dir is `/data`
+and the listen address is `0.0.0.0`.
+
+| Env / flag | Default | Purpose |
+|---|---|---|
+| `TSUGI_PORT` / `--port` | `4242` | Listen port inside the server |
+| `TSUGI_LISTEN` / `--listen` | `0.0.0.0` | Bind address |
+| `TSUGI_DATA_DIR` / `--data-dir` | `./data` (`/data` in image) | SQLite DB + images |
+| `TSUGI_MCP_HTTP` / `--mcp-http` | `true` | Set `false` to make `/mcp` return 404 |
+| `TSUGI_EVENTS_RETENTION` / `--events-retention` | `1000` | Retained events; board Settings wins over this |
+| `TSUGI_IMAGE_MAX_BYTES` / `--image-max-bytes` | `10485760` | Upload cap (10 MiB) |
+| `TSUGI_CONFIG` / `--config` | — | Optional JSON config file |
+
+Board settings (column toggles, priority, hidden properties, theme, language,
+event retention) live in the server database and are shared by all clients via
+the UI or `/api/settings`. The `hosts` setting and path-prefix serving are
+inert parity options in v1; the board is served at `/`.
+
+## Verification status
+
+The Go test suite and `go vet` were run on the authoring host. The authoring
+host has **no Docker or Podman daemon**, so `docker build` / `docker compose
+up` and the container runtime could not be executed there; `compose.yaml` and
+CI were validated statically (YAML parse and review against `cmd/tsugi`).
+
+PR checklist:
+
+- [x] `go test ./...` and `go vet ./...` pass locally.
+- [x] `compose.yaml` and `.github/workflows/ci.yml` parse as YAML.
+- [ ] **Pending CI/Pi:** `go test -race ./...` on ubuntu-latest CI.
+- [ ] **Pending CI/Pi:** tag build of the multi-arch image (`linux/arm64` +
+  `linux/amd64`) and release binaries.
+- [ ] **Pending Pi deploy:** `docker compose up -d --build`, container becomes
+  healthy via `/healthz`, board loads at `/`, `/mcp` responds, and a task
+  created before `docker compose down && docker compose up -d` still exists.
+
+## Documentation
+
+- [`docs/agent-guide.md`](docs/agent-guide.md) — MCP connection, six tools,
+  handoff/escalation, filters, events, visibility/toggles, CLI.
+- [`docs/api.md`](docs/api.md) — REST pointer; authoritative OpenAPI in
+  [`docs/openapi.yaml`](docs/openapi.yaml), served live at `/api-docs`.
+- [`docs/FEATURES.md`](docs/FEATURES.md) — feature parity ledger seeded from
+  the 2026-12-25 baseline (Implemented / Deferred / Diverged / Not-applicable).
+- [``]() —  statement, sources used, and
+  prohibition on copying  code or assets.
+- Licence: [MIT](LICENSE).

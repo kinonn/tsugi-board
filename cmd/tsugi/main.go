@@ -49,6 +49,11 @@ func isServerInvocation(args []string) bool {
 
 func main() {
 	args := os.Args[1:]
+	// Hidden subcommand used by the container HEALTHCHECK (the distroless
+	// runtime has no shell/curl/wget). It is not part of the user CLI surface.
+	if len(args) > 0 && args[0] == "healthcheck" {
+		os.Exit(runHealthcheck(args[1:], osGetenv, os.Stderr))
+	}
 	if !isServerInvocation(args) {
 		os.Exit(cli.Main(args, os.Stdout, os.Stderr, os.Getenv, version))
 	}

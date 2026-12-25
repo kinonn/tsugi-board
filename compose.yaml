@@ -1,0 +1,43 @@
+# TsugiBoard Compose deployment (single service, one persistent volume).
+#
+# SECURITY: TsugiBoard has NO authentication. Anyone who can reach the
+# published port can read and write every project, task, comment, image, and
+# the MCP endpoint. Bind to a trusted LAN or Tailscale interface only.
+#
+# Recommended: replace the ports entry below with an explicit host address,
+# e.g. "192.168.1.50:4242:4242" or "<tailscale-ip>:4242:4242".
+#
+# Host port only: TSUGI_PORT below sets the published host port; the container
+# always listens on 4242 (mapped to 4242). Container-side env is fixed so the
+# healthcheck always probes the right port.
+
+name: tsugi-board
+
+services:
+  tsugi-board:
+    build: .
+    image: tsugi-board:local
+    container_name: tsugi-board
+    restart: unless-stopped
+    ports:
+      # Default publishes on all host interfaces; narrow this for LAN/Tailscale.
+      - "${TSUGI_PORT:-4242}:4242"
+    environment:
+      TSUGI_DATA_DIR: /data
+      TSUGI_LISTEN: 0.0.0.0
+      TSUGI_PORT: "4242"
+      TSUGI_MCP_HTTP: "${TSUGI_MCP_HTTP:-true}"
+      TSUGI_EVENTS_RETENTION: "${TSUGI_EVENTS_RETENTION:-1000}"
+      TSUGI_IMAGE_MAX_BYTES: "${TSUGI_IMAGE_MAX_BYTES:-10485760}"
+    volumes:
+      - tsugi-board-data:/data
+    healthcheck:
+      test: ["CMD", "/tsugi", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  tsugi-board-data:
+    name: tsugi-board-data

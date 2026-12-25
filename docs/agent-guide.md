@@ -1,0 +1,358 @@
+# TsugiBoard Agent Guide
+
+TsugiBoard is a server-first kanban board shared by humans in the browser and
+agents over MCP/REST. This guide shows how to connect, use every MCP tool
+correctly, hand work off, and consume live events.
+
+> **Trust model:** there is no authentication. Anyone who can reach the server
+> port can read and write the whole board (REST, MCP, and UI). Deploy on a
+> trusted LAN or Tailscale tailnet only.
+
+## 1. Connect over MCP
+
+- **Transport:** Streamable HTTP only. There is **no stdio MCP mode**.
+- **Endpoint:** `http://<server-host>:4242/mcp` (default port 4242).
+- **Tool count:** exactly six tools: `list_projects`, `list_tasks`,
+  `get_task`, `next_task`, `add_task`, `update_task`. There are no MCP tools for
+  comments, projects, images, or deletion; those are REST/UI operations (see
+  §6).
+- **Caller name:** the MCP client name (`clientInfo.name`, fallback `agent`)
+  is recorded as `taken_by` when claiming a task and as the comment author
+  when you pass a comment to `update_task`. It is cosmetic attribution, not
+  authentication.
+
+Print ready-made snippets from the `tsugi` CLI (workstation binary or inside
+the container):
+
+```sh
+tsugi mcp --server http://192.168.1.50:4242
+# or: docker compose exec tsugi-board /tsugi mcp --server http://192.168.1.50:4242
+```
+
+Equivalent client configuration snippets:
+
+**Claude Code**
+
+```sh
+claude mcp add --transport http tsugi http://192.168.1.50:4242/mcp
+```
+
+**Codex** (`~/.codex/config.toml`)
+
+```toml
+[mcp_servers.tsugi]
+url = "http://192.168.1.50:4242/mcp"
+```
+
+**Gemini CLI** (`~/.gemini/settings.json`)
+
+```json
+{
+  "mcpServers": {
+    "tsugi": {
+      "httpUrl": "http://192.168.1.50:4242/mcp"
+    }
+  }
+}
+```
+
+If `mcp_http` is disabled on the server (`TSUGI_MCP_HTTP=false`), `/mcp`
+returns 404 while the REST API and web UI keep working.
+
+## 2. Task reference and fields
+
+- Public refs look like `api#12`: `<project-slug>#<per-project-number>`.
+  Numbers are never reused. A numeric global `id` and the `ref` field appear
+  in task payloads.
+- A task moved to another project keeps its number unless the target project
+  already uses it; then it receives the target's next unused number. Always
+  use the returned `ref` after a move.
+- `status` is one of `backlog`, `todo`, `doing`, `review`, `done`, `closed`.
+  Column order is fixed in that enum order.
+- `priority` is `P0` (highest) through `P3`; unset sorts as `P2` while the
+  Priority setting is enabled.
+- Optional payload fields (`description`, `tags`, `url`, `priority`,
+  `escalated`, `taken_by`, `waiting_on`, `waits_on`, comments count, image
+  count) are omitted when unset, disabled, or hidden by board settings.
+- `human: true` means human-owned: agents must leave that task alone;
+  `next_task` skips it.
+- `waits_on` lists refs of tasks in the same project that block this task.
+  `waiting_on` is the resolved list of currently unfinished blockers.
+- `taken_by` is set when a task enters `doing` (MCP client name, or `human`
+  from the UI/REST) and cleared whenever it leaves `doing`.
+- `escalated` marks a task handed to a human; it clears only when `status`
+  changes (not on reorder or project-only move).
+
+## 3. The six MCP tools
+
+All tools take a JSON object. Unknown fields are rejected.
+
+### `list_projects`
+
+Arguments: none (`{}`).
+
+Returns `{ "projects": [{ "slug", "name", "archived", "open_count" }] }` in
+sidebar order. Archived projects with no open tasks are excluded.
+`open_count` counts tasks not in `done` or `closed`.
+
+### `list_tasks`
+
+Arguments: `{ "project"?: string, "filter"?: string }`.
+
+Returns `{ "tasks": [TaskOut ...] }`. Done and closed tasks are excluded
+unless the filter explicitly asks for them (`status:done`, `status:closed`,
+or `status:all`). Hidden columns and hidden properties are omitted, and a
+filter referencing a hidden property matches nothing.
+
+### `get_task`
+
+Arguments: `{ "ref": string }` (`slug#number` or numeric id).
+
+Returns `{ "task": TaskOut, "comments"?: [...], "waits_on": [refs],
+"blocks": [refs] }`. `blocks` lists tasks that wait on this one. `comments`
+is omitted when the comments property is hidden. Direct fetch still works for
+a task in a hidden column.
+
+### `next_task`
+
+Arguments: `{ "project"?: string }`; omitted means across all projects.
+
+Returns `{ "task": TaskOut }` or `{ "task": null }` when nothing is eligible.
+Selection is atomic in one transaction, so two callers can never claim the
+same task.
+
+Eligibility:
+
+- `status` is exactly `todo` (never `backlog`, `doing`, `review`, `done`, or
+  `closed`).
+- `human` is false.
+- Not waiting on any unfinished blocker (blocked unless every blocker is
+  `done`, or `closed` when that column is enabled; `review` does not unblock).
+- Project is not archived, and the column/properties are enabled.
+
+Order: priority ascending (unset counts as `P2`; when Priority is off, order
+falls back to position), then position, then creation time, then global id.
+
+Claiming sets `status: "doing"` and `taken_by` to your MCP client name.
+
+### `add_task`
+
+Arguments:
+
+- `project` (required): existing project slug.
+- `title` (required): non-empty title.
+- `description` (optional): Markdown.
+- `tags` (optional): array of strings.
+- `url` (optional): link string.
+- `priority` (optional): `"P0"`..`"P3"`.
+- `status` (optional): column name; defaults to `"todo"`.
+- `waits_on` (optional): array of refs in the same project.
+- `human` (optional): boolean.
+
+Returns the created `TaskOut`. Disabled columns, hidden properties, invalid
+values, archived projects, and cross-project `waits_on` refs are tool errors.
+
+### `update_task`
+
+Arguments: `{ "ref": string, ...patch, "comment"?: string }`.
+
+Mutable fields: `title`, `description`, `status`, `tags`, `url`, `human`,
+`priority` (empty string clears), `project` (target slug), `waits_on`
+(replacement array), `escalated`. Optional `comment` is saved in the same
+transaction.
+
+Rules:
+
+- At least one mutation or a comment is required; an empty call is an error.
+- A comment-only update is allowed. Comments must be non-empty and at most
+  16384 bytes (16 KiB).
+- The whole call is **atomic**: an empty/oversize comment, hidden-property
+  write, disabled column/priority, waits_on cycle or self-reference, or any
+  other validation failure saves nothing and appends no event.
+- Deleting a task (REST/UI) is permissive: references to it are removed from
+  other tasks' `waits_on`. Cycles and self-references are rejected on
+  create/update.
+- Cross-project moves drop `waits_on` edges that would cross projects; the
+  call emits `task.moved` events under both projects.
+- Setting `taken_by` happens automatically when entering/leaving `doing`.
+
+## 4. Handoff workflow
+
+Use a structured comment so the next agent or human can resume quickly:
+
+```text
+Completed: <what is done>
+Remaining: <what is still open>
+Verified: <tests/checks run and results>
+Next step: <exact next action or command>
+```
+
+**Escalate to a human** (places the task in `review`, marks it escalated, and
+leaves the task blocking dependents until moved):
+
+```json
+{
+  "ref": "api#12",
+  "status": "review",
+  "escalated": true,
+  "comment": "Completed: reproduced the failure\nRemaining: decide on API shape\nVerified: failing test added\nNext step: human picks status todo or done"
+}
+```
+
+**Hand back to the agent queue** (moving out of `review` also clears
+`escalated`):
+
+```json
+{
+  "ref": "api#12",
+  "status": "todo",
+  "comment": "Completed: API shape approved\nRemaining: implement handler\nVerified: design reviewed\nNext step: claim with next_task and implement"
+}
+```
+
+Typical loop: `list_projects` → `next_task` (optionally with `project`) →
+`get_task` to read existing comments → do the work → `update_task` with the
+handoff comment. Call `update_task` with `status: "done"` only when the task
+is actually finished.
+
+## 5. Filter syntax and examples
+
+`list_tasks.filter` and `GET /api/board?q=` share one grammar. Whitespace is
+AND; prefix a term with `-` to negate; double quotes make phrases or treat a
+qualifier-looking string literally. Unknown qualifiers are plain text.
+
+| Qualifier | Meaning |
+|---|---|
+| plain text | case-insensitive substring over title, description, tags, and comment bodies (visible ones only) |
+| `tag:`, `status:`, `project:`, `title:`, `description:`, `url:`, `comment:` | field match (`status:` also accepts `all`) |
+| `id:` | global id, per-project number (scope with `project:`), or public form `api#12` |
+| `comments:`, `images:` | integer counts, with `=`, `<`, `<=`, `>`, `>=`, or `a..b` |
+| `created:`, `updated:` | `YYYY-MM-DD` (that calendar day, server timezone) or date comparisons/ranges |
+| `priority:` | `P0`..`P3` equality with `<`, `<=`, `>`, `>=`, or `a..b`; unset counts as `P2` |
+| `is:human`, `is:waiting`, `is:escalated` | boolean state |
+| `has:` / `no:` | presence over `description`, `priority`, `tags`, `url`, `comments`, `images` |
+
+Examples:
+
+```text
+tag:billing -status:done
+tag:"needs review"
+is:waiting
+-is:human
+priority:<=P1
+comments:>2
+images:1..3
+id:api#12
+"tag:bug"
+has:url
+no:tags
+created:2026-11-05
+updated:<2026-01-31
+project:api status:todo
+status:all
+```
+
+A filter naming a hidden property (for example `tags` hidden and the query
+`tag:bug`, or `priority` hidden with `priority:P0`) matches nothing rather
+than leaking or bypassing the setting.
+
+## 6. Settings, visibility, and toggles
+
+Board settings are server-side and shared by all clients. Read them at
+`GET /api/settings`; change them at `PATCH /api/settings` (or the web UI).
+Defaults: Backlog **off**, Closed **off**, Priority **on**, no hidden
+properties, retention 1000 events.
+
+- **Hidden properties:** `description`, `tags`, `url`, `comments`, `images`.
+  Hiding is enforced in the shared service layer, so REST scripts and MCP
+  tools see and write exactly the same thing: hidden fields are omitted from
+  payloads, writes to them are rejected with an error naming the property,
+  adding a comment while `comments` is hidden is rejected, and filters on
+  them match nothing. Data is preserved and restored when unhidden.
+- **Disabled columns:** turning Backlog or Closed off hides those tasks in
+  place: they disappear from `list_tasks`, `next_task`, and board/list views,
+  while a direct `get_task` / `GET /api/tasks/<ref>` still returns the task
+  with its real status. Writing to a disabled column is rejected. Re-enabling
+  restores positions and values exactly.
+- **Priority off:** the `priority` field is omitted from payloads, ordering
+  falls back to position, priority writes are rejected, and `priority:`
+  filters match nothing. Stored priorities return when re-enabled.
+- Every settings change emits a `settings.updated` event so all clients can
+  refresh.
+
+## 7. Events
+
+Poll `GET /api/events?since=<cursor>&wait=25&project=<slug>` (the `project`
+filter is optional; `wait` is seconds, default 25, max 60). The response is:
+
+```json
+{
+  "events": [
+    {
+      "id": 42,
+      "at": "2026-12-25T18:00:00Z",
+      "kind": "task.moved",
+      "task": "api#12",
+      "project": "api",
+      "from": "todo",
+      "to": "doing",
+      "author": "agent"
+    }
+  ],
+  "last": "42.1a2b3c4d"
+}
+```
+
+- Cursors are opaque strings. Omit `since` to start from the current head.
+- Event kinds: `task.created`, `task.moved`, `task.updated`, `task.deleted`,
+  `comment.added`, `project.created`, `project.updated`, `project.archived`,
+  `project.restored`, `project.reordered`, `settings.updated`.
+- One edit produces exactly one event (`task.moved` if the status changed,
+  otherwise `task.updated`). Pure reorders emit none. A cross-project move
+  emits two `task.moved` events, one per project, with `from_project` and
+  `to_project`; a project-filtered follower on either side sees its event.
+- **Cursor loss:** if your cursor is unknown, foreign, or older than retained
+  history, the reply contains `"reset": true`, an empty `events` array, and
+  a fresh `last`. Re-read the board (or `list_tasks`) to resynchronize, then
+  keep polling from `last`. Never skip ahead without resyncing.
+- Retention defaults to 1000 events; a board Settings value beats server
+  config (`TSUGI_EVENTS_RETENTION`), which beats the default.
+
+Example polling loop (pseudocode):
+
+```text
+cursor = ""
+loop:
+  resp = GET /api/events?since=<cursor>&wait=25
+  if resp.reset:            refetch board / list_tasks
+  else for e in resp.events: react to e (refetch affected project)
+  cursor = resp.last
+```
+
+## 8. REST pointer and CLI
+
+- **REST:** every UI and MCP capability is also available under `/api/*`.
+  The authoritative reference is the OpenAPI 3 document served at
+  `GET /api-docs` from `docs/openapi.yaml`; see `docs/api.md` for a short
+  orientation. Notable REST-only mutations: create/rename/archive/restore/
+  reorder projects, delete tasks, add comments (`POST
+  /api/tasks/{ref}/comments`), upload images (`POST
+  /api/tasks/{ref}/images`), and change settings.
+- **CLI (`tsugi`):** a thin HTTP client for workstations. Server URL comes
+  from `--server`, else `TSUGI_SERVER_URL`, else `http://localhost:4242`.
+  `tsugi` with no arguments (or `tsugi serve`) starts the server;
+  `tsugi --version` prints the build version.
+
+```sh
+tsugi --server http://192.168.1.50:4242 add "Fix login" -p api -d "details" \
+  --tags bug,auth --priority P1 --status todo --waits-on api#4 --human
+tsugi --server http://192.168.1.50:4242 export -p api -f md -o board.md
+tsugi --server http://192.168.1.50:4242 export -f json -o board.json
+tsugi --server http://192.168.1.50:4242 mcp
+```
+
+`export` writes one file containing every task (all statuses), ordered by
+project, column order, and position, with comments (bodies and authors);
+images are listed by stored filename rather than embedded. There are no
+`connect`, `share`, `join`, `sync`, `service`, or `update` subcommands — the
+central server topology replaces them.

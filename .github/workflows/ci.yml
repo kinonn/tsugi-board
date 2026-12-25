@@ -1,0 +1,112 @@
+# TsugiBoard CI.
+#
+# - push / pull_request: go vet, go test, and go test -race on ubuntu (x86_64).
+# - tag v*: release binaries (linux/darwin x arm64/amd64) and a multi-arch
+#   (linux/amd64 + linux/arm64) container image. Registry login/push happens
+#   only when REGISTRY_USERNAME and REGISTRY_PASSWORD secrets are configured;
+#   without them the multi-arch build still runs and validates the Dockerfile.
+#
+# NOTE: the container build/run was not executed on the authoring machine
+# (no Docker/Podman daemon). This workflow, or the first Pi deploy, is the
+# pending verification of Dockerfile/compose.yaml.
+
+name: ci
+
+"on":
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./...
+      - name: Test with race detector
+        run: go test -race ./...
+
+  release-binaries:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: arm64
+            artifact: tsugi-linux-arm64
+          - goos: linux
+            goarch: amd64
+            artifact: tsugi-linux-amd64
+          - goos: darwin
+            goarch: arm64
+            artifact: tsugi-darwin-arm64
+          - goos: darwin
+            goarch: amd64
+            artifact: tsugi-darwin-amd64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build ${{ matrix.artifact }}
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          mkdir -p dist
+          go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
+            -o dist/${{ matrix.artifact }} ./cmd/tsugi
+          chmod +x dist/${{ matrix.artifact }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}
+          if-no-files-found: error
+
+  release-image:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+      REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+      IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/tsugi-board
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR (only when registry secrets exist)
+        if: env.REGISTRY_USERNAME != '' && env.REGISTRY_PASSWORD != ''
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ env.REGISTRY_USERNAME }}
+          password: ${{ env.REGISTRY_PASSWORD }}
+      - name: Build multi-arch image (push only when secrets exist)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ env.REGISTRY_USERNAME != '' && env.REGISTRY_PASSWORD != '' }}
+          tags: |
+            ${{ env.IMAGE_NAME }}:${{ github.ref_name }}
+            ${{ env.IMAGE_NAME }}:latest
+          build-args: |
+            VERSION=${{ github.ref_name }}

@@ -1,0 +1,28 @@
+# Version control and CI metadata
+.git
+.gitignore
+.github
+
+# Host runtime data and build outputs (never bake user state into the image)
+/data/
+/images/
+*.db
+*.db-wal
+*.db-shm
+/tsugi
+*.test
+*.out
+/tmp/
+/bin/
+/dist/
+
+# Tests and non-embedded docs (web/ and docs/openapi.yaml stay: they are go:embed)
+**/*_test.go
+/docs/superpowers/
+/docs/*.md
+*.md
+
+# Local deployment files
+compose.yaml
+Dockerfile
+.dockerignore
