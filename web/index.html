@@ -1,15 +1,114 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="system">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TsugiBoard</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <main id="app">
-    <h1>TsugiBoard</h1>
-    <p>Board shell placeholder.</p>
-    <footer>Anyone who can reach this port can read and write the board.</footer>
-  </main>
+  <div id="app" class="app">
+    <aside id="sidebar" class="sidebar" aria-label="Sidebar">
+      <div class="sidebar-head">
+        <a class="brand" href="#" id="brand-link">TsugiBoard</a>
+      </div>
+      <div class="sidebar-projects">
+        <div class="sidebar-section-head">
+          <span data-i18n="projects">Projects</span>
+          <button id="new-project-btn" class="icon-btn" type="button" title="New project" data-i18n-title="newProject">+</button>
+        </div>
+        <form id="new-project-form" class="inline-form hidden" autocomplete="off">
+          <input id="new-project-name" type="text" placeholder="Project name" data-i18n-placeholder="projectName" autocomplete="off">
+          <div class="inline-form-actions">
+            <button type="submit" class="btn btn-small btn-primary" data-i18n="create">Create</button>
+            <button type="button" id="new-project-cancel" class="btn btn-small" data-i18n="cancel">Cancel</button>
+          </div>
+        </form>
+        <ul id="project-list" class="project-list"></ul>
+        <div id="archived-wrap" class="archived-wrap hidden">
+          <div class="sidebar-section-head archived-head">
+            <span data-i18n="archived">Archived</span>
+          </div>
+          <ul id="archived-list" class="project-list archived-list"></ul>
+        </div>
+      </div>
+      <div class="sidebar-foot">
+        <button id="sidebar-settings" class="sidebar-link" type="button" data-i18n="settings">Settings</button>
+        <button id="sidebar-whats-new" class="sidebar-link" type="button" data-i18n="whatsNew">What's new</button>
+        <button id="sidebar-about" class="sidebar-link" type="button" data-i18n="about">About</button>
+      </div>
+    </aside>
+
+    <main id="main" class="main">
+      <header id="topbar" class="topbar">
+        <div class="topbar-left">
+          <span id="active-project-label" class="active-project-label"></span>
+        </div>
+        <div class="topbar-center">
+          <div class="view-toggle" role="group">
+            <button id="view-board-btn" class="view-btn active" type="button" data-i18n="board">Board</button>
+            <button id="view-list-btn" class="view-btn" type="button" data-i18n="list">List</button>
+          </div>
+          <div class="filter-wrap">
+            <input id="filter-input" class="filter-input" type="search" placeholder="Filter (f)…" data-i18n-placeholder="filterPlaceholder" autocomplete="off" spellcheck="false">
+          </div>
+        </div>
+        <div class="topbar-right">
+          <label class="toggle-label human-only-toggle">
+            <input id="human-only-toggle" type="checkbox">
+            <span data-i18n="humanOnly">Human only</span>
+          </label>
+          <button id="search-open-btn" class="btn btn-small" type="button" title="Search (/) or Cmd/Ctrl+K" data-i18n-title="searchTitle">
+            <span data-i18n="search">Search</span>
+          </button>
+          <button id="new-task-btn" class="btn btn-small btn-primary" type="button" data-i18n="newTask">New task</button>
+        </div>
+      </header>
+
+      <div id="bulk-bar" class="bulk-bar hidden"></div>
+      <div id="filter-error" class="filter-error hidden" role="alert"></div>
+
+      <section id="board" class="view board-view" aria-label="Board"></section>
+      <section id="list-view" class="view list-view hidden" aria-label="List"></section>
+      <section id="settings-view" class="view settings-view hidden" aria-label="Settings"></section>
+    </main>
+
+    <aside id="task-panel" class="task-panel hidden" aria-label="Task panel">
+      <div id="panel-resize" class="panel-resize" title="Drag to resize; double-click to reset" data-i18n-title="panelResizeTitle"></div>
+      <div class="panel-inner">
+        <header class="panel-head">
+          <div class="panel-ref-wrap">
+            <span id="panel-ref" class="panel-ref"></span>
+            <span id="panel-status-badge" class="badge"></span>
+          </div>
+          <div class="panel-actions">
+            <button id="panel-expand" class="icon-btn" type="button" title="Expand / restore" data-i18n-title="expandPanel">⤢</button>
+            <button id="panel-close" class="icon-btn" type="button" title="Close (Esc)" data-i18n-title="close">✕</button>
+          </div>
+        </header>
+        <div id="panel-error" class="panel-error hidden" role="alert"></div>
+        <div id="panel-body" class="panel-body"></div>
+      </div>
+    </aside>
+
+    <div id="search-overlay" class="overlay hidden" role="dialog" aria-modal="true">
+      <div class="search-dialog">
+        <div class="search-head">
+          <input id="search-input" type="search" placeholder="Search all projects…" data-i18n-placeholder="searchPlaceholder" autocomplete="off" spellcheck="false">
+          <button id="search-close" class="icon-btn" type="button" title="Close" data-i18n-title="close">✕</button>
+        </div>
+        <div id="search-results" class="search-results"></div>
+      </div>
+    </div>
+
+    <div id="project-menu" class="popup-menu hidden" role="menu"></div>
+    <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+    <footer id="trust-footer" class="trust-footer">
+      <span data-i18n="trustFooter">No login. Anyone who can reach this port can read and write the board, including agents over MCP.</span>
+    </footer>
+  </div>
+  <script src="/app.js" defer></script>
 </body>
 </html>
