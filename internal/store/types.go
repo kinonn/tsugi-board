@@ -85,6 +85,7 @@ type TaskView struct {
 	ProjectSlug  string
 	CommentCount int
 	ImageCount   int
+	WaitsOnRefs  []string
 }
 
 // Ref returns the public task reference using the view's project slug.

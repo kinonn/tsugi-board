@@ -2,13 +2,25 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"time"
 )
 
 // AddComment persists a comment on a task.
 func (s *Store) AddComment(ctx context.Context, taskID int64, body, author string) (Comment, error) {
+	var out Comment
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		out, err = s.AddCommentTx(ctx, tx, taskID, body, author)
+		return err
+	})
+	return out, err
+}
+
+// AddCommentTx persists a comment inside an existing transaction.
+func (s *Store) AddCommentTx(ctx context.Context, tx *sql.Tx, taskID int64, body, author string) (Comment, error) {
 	now := time.Now().UTC()
-	res, err := s.db.ExecContext(ctx,
+	res, err := tx.ExecContext(ctx,
 		`INSERT INTO comments(task_id, body, author, created_at) VALUES(?, ?, ?, ?)`,
 		taskID, body, author, dbTime(now))
 	if err != nil {
@@ -23,7 +35,16 @@ func (s *Store) AddComment(ctx context.Context, taskID int64, body, author strin
 
 // ListComments returns a task's comments oldest first.
 func (s *Store) ListComments(ctx context.Context, taskID int64) ([]Comment, error) {
-	rows, err := s.db.QueryContext(ctx,
+	return listCommentsQ(ctx, s.db, taskID)
+}
+
+// ListCommentsTx lists a task's comments inside an existing transaction.
+func (s *Store) ListCommentsTx(ctx context.Context, tx *sql.Tx, taskID int64) ([]Comment, error) {
+	return listCommentsQ(ctx, tx, taskID)
+}
+
+func listCommentsQ(ctx context.Context, q queryer, taskID int64) ([]Comment, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT id, task_id, body, author, created_at
 		 FROM comments WHERE task_id = ? ORDER BY id ASC`, taskID)
 	if err != nil {

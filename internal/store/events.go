@@ -125,18 +125,29 @@ func (s *Store) ListEventsSince(ctx context.Context, afterSeq int64, projectSlug
 
 // TrimEvents keeps the newest keep events and deletes older ones.
 func (s *Store) TrimEvents(ctx context.Context, keep int) (int64, error) {
+	var removed int64
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		removed, err = s.TrimEventsTx(ctx, tx, keep)
+		return err
+	})
+	return removed, err
+}
+
+// TrimEventsTx trims old events inside an existing transaction.
+func (s *Store) TrimEventsTx(ctx context.Context, tx *sql.Tx, keep int) (int64, error) {
 	if keep < 0 {
 		keep = 0
 	}
 	var maxSeq int64
-	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM events`).Scan(&maxSeq); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM events`).Scan(&maxSeq); err != nil {
 		return 0, err
 	}
 	cutoff := maxSeq - int64(keep)
 	if cutoff <= 0 {
 		return 0, nil
 	}
-	res, err := s.db.ExecContext(ctx, `DELETE FROM events WHERE seq <= ?`, cutoff)
+	res, err := tx.ExecContext(ctx, `DELETE FROM events WHERE seq <= ?`, cutoff)
 	if err != nil {
 		return 0, err
 	}

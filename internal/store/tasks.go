@@ -82,8 +82,8 @@ func scanTaskView(sc rowScanner) (TaskView, error) {
 	return tv, nil
 }
 
-func (s *Store) loadWaitsOn(ctx context.Context, taskID int64) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx,
+func loadWaitsOnQ(ctx context.Context, q queryer, taskID int64) ([]int64, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT waits_on_task_id FROM waits_on WHERE task_id = ? ORDER BY waits_on_task_id ASC`,
 		taskID)
 	if err != nil {
@@ -101,7 +101,68 @@ func (s *Store) loadWaitsOn(ctx context.Context, taskID int64) ([]int64, error) 
 	return out, rows.Err()
 }
 
+func loadWaitRefsQ(ctx context.Context, q queryer, taskID int64) ([]string, error) {
+	rows, err := q.QueryContext(ctx,
+		`SELECT p.slug, t.number
+		 FROM waits_on w
+		 JOIN tasks t ON t.id = w.waits_on_task_id
+		 JOIN projects p ON p.id = t.project_id
+		 WHERE w.task_id = ?
+		 ORDER BY w.waits_on_task_id ASC`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var (
+			slug   string
+			number int
+		)
+		if err := rows.Scan(&slug, &number); err != nil {
+			return nil, err
+		}
+		out = append(out, fmt.Sprintf("%s#%d", slug, number))
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) loadWaitsOn(ctx context.Context, taskID int64) ([]int64, error) {
+	return loadWaitsOnQ(ctx, s.db, taskID)
+}
+
+func attachWaitsQ(ctx context.Context, q queryer, tv *TaskView) error {
+	waits, err := loadWaitsOnQ(ctx, q, tv.ID)
+	if err != nil {
+		return err
+	}
+	refs, err := loadWaitRefsQ(ctx, q, tv.ID)
+	if err != nil {
+		return err
+	}
+	tv.Task.WaitsOn = waits
+	tv.WaitsOnRefs = refs
+	return nil
+}
+
 func (s *Store) CreateTask(ctx context.Context, t Task) (Task, error) {
+	var out Task
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		out, err = s.CreateTaskTx(ctx, tx, t)
+		return err
+	})
+	if err != nil {
+		return Task{}, err
+	}
+	if out.WaitsOn == nil {
+		out.WaitsOn = []int64{}
+	}
+	return out, nil
+}
+
+// CreateTaskTx creates a task and its waits_on edges inside an existing tx.
+func (s *Store) CreateTaskTx(ctx context.Context, tx *sql.Tx, t Task) (Task, error) {
 	now := time.Now().UTC()
 	if t.Status == "" {
 		t.Status = StatusTodo
@@ -116,52 +177,46 @@ func (s *Store) CreateTask(ctx context.Context, t Task) (Task, error) {
 		t.Tags = []string{}
 	}
 
-	err := s.WithTx(ctx, func(tx *sql.Tx) error {
-		if t.Number == 0 {
-			n, err := nextProjectNumberTx(ctx, tx, t.ProjectID)
-			if err != nil {
-				return err
-			}
-			t.Number = n
-		} else if err := bumpProjectCounterTx(ctx, tx, t.ProjectID, t.Number); err != nil {
-			return err
+	if t.Number == 0 {
+		n, err := nextProjectNumberTx(ctx, tx, t.ProjectID)
+		if err != nil {
+			return Task{}, err
 		}
+		t.Number = n
+	} else if err := bumpProjectCounterTx(ctx, tx, t.ProjectID, t.Number); err != nil {
+		return Task{}, err
+	}
 
-		var priority sql.NullString
-		if t.Priority != nil {
-			priority = sql.NullString{String: *t.Priority, Valid: true}
-		}
-		res, err := tx.ExecContext(ctx,
-			`INSERT INTO tasks(
-				project_id, number, title, description, url, taken_by, status,
-				tags, human, escalated, priority, position, created_at, updated_at
-			) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			t.ProjectID, t.Number, t.Title, t.Description, t.URL, t.TakenBy,
-			string(t.Status), encodeTags(t.Tags), boolToInt(t.Human), boolToInt(t.Escalated),
-			priority, t.Position, dbTime(t.CreatedAt), dbTime(t.UpdatedAt),
-		)
-		if err != nil {
-			return err
-		}
-		id, err := res.LastInsertId()
-		if err != nil {
-			return err
-		}
-		t.ID = id
-		for _, dep := range t.WaitsOn {
-			if _, err := tx.ExecContext(ctx,
-				`INSERT OR IGNORE INTO waits_on(task_id, waits_on_task_id) VALUES(?, ?)`,
-				t.ID, dep); err != nil {
-				return err
-			}
-		}
-		if err := tx.QueryRowContext(ctx,
-			`SELECT slug FROM projects WHERE id = ?`, t.ProjectID).Scan(&t.ProjectSlug); err != nil {
-			return err
-		}
-		return nil
-	})
+	var priority sql.NullString
+	if t.Priority != nil {
+		priority = sql.NullString{String: *t.Priority, Valid: true}
+	}
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO tasks(
+			project_id, number, title, description, url, taken_by, status,
+			tags, human, escalated, priority, position, created_at, updated_at
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ProjectID, t.Number, t.Title, t.Description, t.URL, t.TakenBy,
+		string(t.Status), encodeTags(t.Tags), boolToInt(t.Human), boolToInt(t.Escalated),
+		priority, t.Position, dbTime(t.CreatedAt), dbTime(t.UpdatedAt),
+	)
 	if err != nil {
+		return Task{}, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return Task{}, err
+	}
+	t.ID = id
+	for _, dep := range t.WaitsOn {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO waits_on(task_id, waits_on_task_id) VALUES(?, ?)`,
+			t.ID, dep); err != nil {
+			return Task{}, err
+		}
+	}
+	if err := tx.QueryRowContext(ctx,
+		`SELECT slug FROM projects WHERE id = ?`, t.ProjectID).Scan(&t.ProjectSlug); err != nil {
 		return Task{}, err
 	}
 	if t.WaitsOn == nil {
@@ -182,6 +237,16 @@ func (s *Store) NextProjectNumber(ctx context.Context, projectID int64) (int, er
 		return nil
 	})
 	return out, err
+}
+
+// NextProjectNumberTx allocates the next project number inside a tx.
+func (s *Store) NextProjectNumberTx(ctx context.Context, tx *sql.Tx, projectID int64) (int, error) {
+	return nextProjectNumberTx(ctx, tx, projectID)
+}
+
+// BumpProjectCounterTx ensures the project counter is greater than usedNumber.
+func (s *Store) BumpProjectCounterTx(ctx context.Context, tx *sql.Tx, projectID int64, usedNumber int) error {
+	return bumpProjectCounterTx(ctx, tx, projectID, usedNumber)
 }
 
 func nextProjectNumberTx(ctx context.Context, tx *sql.Tx, projectID int64) (int, error) {
@@ -214,8 +279,8 @@ func bumpProjectCounterTx(ctx context.Context, tx *sql.Tx, projectID int64, used
 	return err
 }
 
-func (s *Store) GetTaskByID(ctx context.Context, id int64) (TaskView, error) {
-	row := s.db.QueryRowContext(ctx, taskSelect+` WHERE t.id = ?`, id)
+func getTaskByIDQ(ctx context.Context, q queryer, id int64) (TaskView, error) {
+	row := q.QueryRowContext(ctx, taskSelect+` WHERE t.id = ?`, id)
 	tv, err := scanTaskView(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TaskView{}, ErrNotFound
@@ -223,16 +288,23 @@ func (s *Store) GetTaskByID(ctx context.Context, id int64) (TaskView, error) {
 	if err != nil {
 		return TaskView{}, err
 	}
-	waits, err := s.loadWaitsOn(ctx, tv.ID)
-	if err != nil {
+	if err := attachWaitsQ(ctx, q, &tv); err != nil {
 		return TaskView{}, err
 	}
-	tv.Task.WaitsOn = waits
 	return tv, nil
 }
 
-func (s *Store) GetTaskByRef(ctx context.Context, slug string, number int) (TaskView, error) {
-	row := s.db.QueryRowContext(ctx,
+func (s *Store) GetTaskByID(ctx context.Context, id int64) (TaskView, error) {
+	return getTaskByIDQ(ctx, s.db, id)
+}
+
+// GetTaskTx reads a task by global ID inside an existing transaction.
+func (s *Store) GetTaskTx(ctx context.Context, tx *sql.Tx, id int64) (TaskView, error) {
+	return getTaskByIDQ(ctx, tx, id)
+}
+
+func getTaskByRefQ(ctx context.Context, q queryer, slug string, number int) (TaskView, error) {
+	row := q.QueryRowContext(ctx,
 		taskSelect+` WHERE p.slug = ? AND t.number = ?`, slug, number)
 	tv, err := scanTaskView(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -241,17 +313,27 @@ func (s *Store) GetTaskByRef(ctx context.Context, slug string, number int) (Task
 	if err != nil {
 		return TaskView{}, err
 	}
-	waits, err := s.loadWaitsOn(ctx, tv.ID)
-	if err != nil {
+	if err := attachWaitsQ(ctx, q, &tv); err != nil {
 		return TaskView{}, err
 	}
-	tv.Task.WaitsOn = waits
 	return tv, nil
 }
 
-func (s *Store) ListTasksByProject(ctx context.Context, projectID int64) ([]TaskView, error) {
-	rows, err := s.db.QueryContext(ctx,
-		taskSelect+` WHERE t.project_id = ? ORDER BY t.id ASC`, projectID)
+func (s *Store) GetTaskByRef(ctx context.Context, slug string, number int) (TaskView, error) {
+	return getTaskByRefQ(ctx, s.db, slug, number)
+}
+
+// GetTaskByRefTx reads a task by project slug and number inside an existing tx.
+func (s *Store) GetTaskByRefTx(ctx context.Context, tx *sql.Tx, slug string, number int) (TaskView, error) {
+	return getTaskByRefQ(ctx, tx, slug, number)
+}
+
+func listTaskViewsQ(ctx context.Context, q queryer, where string, args ...any) ([]TaskView, error) {
+	query := taskSelect
+	if where != "" {
+		query += " " + where
+	}
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -273,17 +355,40 @@ func (s *Store) ListTasksByProject(ctx context.Context, projectID int64) ([]Task
 		views = []TaskView{}
 	}
 	for i := range views {
-		waits, err := s.loadWaitsOn(ctx, views[i].ID)
-		if err != nil {
+		if err := attachWaitsQ(ctx, q, &views[i]); err != nil {
 			return nil, err
 		}
-		views[i].Task.WaitsOn = waits
 	}
 	return views, nil
 }
 
+func (s *Store) ListTasksByProject(ctx context.Context, projectID int64) ([]TaskView, error) {
+	return listTaskViewsQ(ctx, s.db, `WHERE t.project_id = ? ORDER BY t.id ASC`, projectID)
+}
+
+// ListTaskViews returns every task with waits_on data and counts.
+func (s *Store) ListTaskViews(ctx context.Context) ([]TaskView, error) {
+	return listTaskViewsQ(ctx, s.db, `ORDER BY t.id ASC`)
+}
+
+// ListTaskViewsTx returns every task inside an existing transaction.
+func (s *Store) ListTaskViewsTx(ctx context.Context, tx *sql.Tx) ([]TaskView, error) {
+	return listTaskViewsQ(ctx, tx, `ORDER BY t.id ASC`)
+}
+
 // UpdateTaskRow replaces a task row and its waits_on edges.
 func (s *Store) UpdateTaskRow(ctx context.Context, t Task) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		return updateTaskRowTx(ctx, tx, t)
+	})
+}
+
+// UpdateTaskRowTx replaces a task row and waits_on edges inside a tx.
+func (s *Store) UpdateTaskRowTx(ctx context.Context, tx *sql.Tx, t Task) error {
+	return updateTaskRowTx(ctx, tx, t)
+}
+
+func updateTaskRowTx(ctx context.Context, tx *sql.Tx, t Task) error {
 	if t.Status == "" {
 		t.Status = StatusTodo
 	}
@@ -297,66 +402,73 @@ func (s *Store) UpdateTaskRow(ctx context.Context, t Task) error {
 	if t.Priority != nil {
 		priority = sql.NullString{String: *t.Priority, Valid: true}
 	}
-	return s.WithTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx,
-			`UPDATE tasks SET
-				project_id = ?, number = ?, title = ?, description = ?, url = ?,
-				taken_by = ?, status = ?, tags = ?, human = ?, escalated = ?,
-				priority = ?, position = ?, updated_at = ?
-			 WHERE id = ?`,
-			t.ProjectID, t.Number, t.Title, t.Description, t.URL, t.TakenBy,
-			string(t.Status), encodeTags(t.Tags), boolToInt(t.Human), boolToInt(t.Escalated),
-			priority, t.Position, dbTime(t.UpdatedAt), t.ID,
-		)
-		if err != nil {
+	res, err := tx.ExecContext(ctx,
+		`UPDATE tasks SET
+			project_id = ?, number = ?, title = ?, description = ?, url = ?,
+			taken_by = ?, status = ?, tags = ?, human = ?, escalated = ?,
+			priority = ?, position = ?, updated_at = ?
+		 WHERE id = ?`,
+		t.ProjectID, t.Number, t.Title, t.Description, t.URL, t.TakenBy,
+		string(t.Status), encodeTags(t.Tags), boolToInt(t.Human), boolToInt(t.Escalated),
+		priority, t.Position, dbTime(t.UpdatedAt), t.ID,
+	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM waits_on WHERE task_id = ?`, t.ID); err != nil {
+		return err
+	}
+	for _, dep := range t.WaitsOn {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO waits_on(task_id, waits_on_task_id) VALUES(?, ?)`,
+			t.ID, dep); err != nil {
 			return err
 		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM waits_on WHERE task_id = ?`, t.ID); err != nil {
-			return err
-		}
-		for _, dep := range t.WaitsOn {
-			if _, err := tx.ExecContext(ctx,
-				`INSERT OR IGNORE INTO waits_on(task_id, waits_on_task_id) VALUES(?, ?)`,
-				t.ID, dep); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
+	return nil
 }
 
 // DeleteTask deletes a task and removes every waits_on reference to it
 // (permissive delete, §12.3).
 func (s *Store) DeleteTask(ctx context.Context, id int64) error {
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM waits_on WHERE task_id = ? OR waits_on_task_id = ?`, id, id); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM comments WHERE task_id = ?`, id); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM images WHERE task_id = ?`, id); err != nil {
-			return err
-		}
-		res, err := tx.ExecContext(ctx, `DELETE FROM tasks WHERE id = ?`, id)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrNotFound
-		}
-		return nil
+		return deleteTaskTx(ctx, tx, id)
 	})
+}
+
+// DeleteTaskTx deletes a task and cleans waits_on edges inside a tx.
+func (s *Store) DeleteTaskTx(ctx context.Context, tx *sql.Tx, id int64) error {
+	return deleteTaskTx(ctx, tx, id)
+}
+
+func deleteTaskTx(ctx context.Context, tx *sql.Tx, id int64) error {
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM waits_on WHERE task_id = ? OR waits_on_task_id = ?`, id, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM comments WHERE task_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM images WHERE task_id = ?`, id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM tasks WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

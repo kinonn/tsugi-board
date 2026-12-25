@@ -9,7 +9,16 @@ import (
 
 // GetSettings returns the persisted singleton board settings row.
 func (s *Store) GetSettings(ctx context.Context) (Settings, error) {
-	row := s.db.QueryRowContext(ctx,
+	return getSettingsQ(ctx, s.db)
+}
+
+// GetSettingsTx reads board settings inside an existing transaction.
+func (s *Store) GetSettingsTx(ctx context.Context, tx *sql.Tx) (Settings, error) {
+	return getSettingsQ(ctx, tx)
+}
+
+func getSettingsQ(ctx context.Context, q queryer) (Settings, error) {
+	row := q.QueryRowContext(ctx,
 		`SELECT backlog_enabled, closed_enabled, priority_enabled,
 		        hidden_properties, theme, language, events_retention
 		 FROM settings WHERE id = 1`)
@@ -44,6 +53,15 @@ func (s *Store) GetSettings(ctx context.Context) (Settings, error) {
 
 // SaveSettings persists the singleton board settings row.
 func (s *Store) SaveSettings(ctx context.Context, settings Settings) error {
+	return saveSettingsQ(ctx, s.db, settings)
+}
+
+// SaveSettingsTx persists board settings inside an existing transaction.
+func (s *Store) SaveSettingsTx(ctx context.Context, tx *sql.Tx, settings Settings) error {
+	return saveSettingsQ(ctx, tx, settings)
+}
+
+func saveSettingsQ(ctx context.Context, q queryer, settings Settings) error {
 	hidden := settings.HiddenProperties
 	if hidden == nil {
 		hidden = []string{}
@@ -52,7 +70,7 @@ func (s *Store) SaveSettings(ctx context.Context, settings Settings) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx,
+	_, err = q.ExecContext(ctx,
 		`INSERT INTO settings(
 			id, backlog_enabled, closed_enabled, priority_enabled,
 			hidden_properties, theme, language, events_retention

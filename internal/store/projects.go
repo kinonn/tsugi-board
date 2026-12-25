@@ -43,6 +43,14 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
+// queryer is implemented by both *sql.DB and *sql.Tx so persistence helpers
+// can run either standalone or inside a transaction.
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
 func scanProject(sc rowScanner) (Project, error) {
 	var (
 		p                  Project
@@ -65,58 +73,66 @@ func scanProject(sc rowScanner) (Project, error) {
 
 // CreateProject creates a project, allocating a unique slug in creation order.
 func (s *Store) CreateProject(ctx context.Context, name string) (Project, error) {
-	base := Slugify(name)
-	now := time.Now().UTC()
 	var out Project
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
-		slug := ""
-		for suffix := 1; ; suffix++ {
-			candidate := base
-			if suffix > 1 {
-				candidate = fmt.Sprintf("%s-%d", base, suffix)
-			}
-			var count int
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM projects WHERE slug = ?`, candidate).Scan(&count); err != nil {
-				return err
-			}
-			if count == 0 {
-				slug = candidate
-				break
-			}
-		}
-		var pos int
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position) + 1, 0) FROM projects`).Scan(&pos); err != nil {
-			return err
-		}
-		res, err := tx.ExecContext(ctx,
-			`INSERT INTO projects(slug, name, archived, position, created_at, updated_at)
-			 VALUES(?, ?, 0, ?, ?, ?)`,
-			slug, name, pos, dbTime(now), dbTime(now),
-		)
-		if err != nil {
-			return err
-		}
-		id, err := res.LastInsertId()
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT OR IGNORE INTO project_counters(project_id, next_number) VALUES(?, 1)`, id); err != nil {
-			return err
-		}
-		out = Project{
-			ID:        id,
-			Slug:      slug,
-			Name:      name,
-			Archived:  false,
-			Position:  pos,
-			CreatedAt: now,
-			UpdatedAt: now,
-		}
-		return nil
+		var err error
+		out, err = s.CreateProjectTx(ctx, tx, name)
+		return err
 	})
 	if err != nil {
 		return Project{}, err
+	}
+	return out, nil
+}
+
+// CreateProjectTx creates a project inside an existing transaction.
+func (s *Store) CreateProjectTx(ctx context.Context, tx *sql.Tx, name string) (Project, error) {
+	base := Slugify(name)
+	now := time.Now().UTC()
+	var out Project
+	slug := ""
+	for suffix := 1; ; suffix++ {
+		candidate := base
+		if suffix > 1 {
+			candidate = fmt.Sprintf("%s-%d", base, suffix)
+		}
+		var count int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM projects WHERE slug = ?`, candidate).Scan(&count); err != nil {
+			return Project{}, err
+		}
+		if count == 0 {
+			slug = candidate
+			break
+		}
+	}
+	var pos int
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position) + 1, 0) FROM projects`).Scan(&pos); err != nil {
+		return Project{}, err
+	}
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO projects(slug, name, archived, position, created_at, updated_at)
+		 VALUES(?, ?, 0, ?, ?, ?)`,
+		slug, name, pos, dbTime(now), dbTime(now),
+	)
+	if err != nil {
+		return Project{}, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return Project{}, err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT OR IGNORE INTO project_counters(project_id, next_number) VALUES(?, 1)`, id); err != nil {
+		return Project{}, err
+	}
+	out = Project{
+		ID:        id,
+		Slug:      slug,
+		Name:      name,
+		Archived:  false,
+		Position:  pos,
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
 	return out, nil
 }
@@ -125,6 +141,15 @@ func (s *Store) CreateProject(ctx context.Context, name string) (Project, error)
 // is false, archived projects are only included if they still have open
 // (not done/closed) tasks; when true, every archived project is included.
 func (s *Store) ListProjects(ctx context.Context, includeArchivedWithNoOpen bool) ([]Project, error) {
+	return listProjectsQ(ctx, s.db, includeArchivedWithNoOpen)
+}
+
+// ListProjectsTx lists projects inside an existing transaction.
+func (s *Store) ListProjectsTx(ctx context.Context, tx *sql.Tx, includeArchivedWithNoOpen bool) ([]Project, error) {
+	return listProjectsQ(ctx, tx, includeArchivedWithNoOpen)
+}
+
+func listProjectsQ(ctx context.Context, q queryer, includeArchivedWithNoOpen bool) ([]Project, error) {
 	query := `SELECT p.id, p.slug, p.name, p.archived, p.position, p.created_at, p.updated_at
 		FROM projects p`
 	if !includeArchivedWithNoOpen {
@@ -135,7 +160,7 @@ func (s *Store) ListProjects(ctx context.Context, includeArchivedWithNoOpen bool
 	}
 	query += ` ORDER BY p.position ASC, p.id ASC`
 
-	rows, err := s.db.QueryContext(ctx, query)
+	rows, err := q.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +180,16 @@ func (s *Store) ListProjects(ctx context.Context, includeArchivedWithNoOpen bool
 }
 
 func (s *Store) getProjectBySlug(ctx context.Context, slug string) (Project, error) {
-	row := s.db.QueryRowContext(ctx,
+	return getProjectBySlugQ(ctx, s.db, slug)
+}
+
+// GetProjectBySlugTx resolves a project slug inside an existing transaction.
+func (s *Store) GetProjectBySlugTx(ctx context.Context, tx *sql.Tx, slug string) (Project, error) {
+	return getProjectBySlugQ(ctx, tx, slug)
+}
+
+func getProjectBySlugQ(ctx context.Context, q queryer, slug string) (Project, error) {
+	row := q.QueryRowContext(ctx,
 		`SELECT id, slug, name, archived, position, created_at, updated_at
 		 FROM projects WHERE slug = ?`, slug)
 	p, err := scanProject(row)
@@ -170,8 +204,17 @@ func (s *Store) getProjectBySlug(ctx context.Context, slug string) (Project, err
 
 // RenameProject changes only the display name; the slug is immutable.
 func (s *Store) RenameProject(ctx context.Context, slug, name string) (Project, error) {
+	return renameProjectQ(ctx, s.db, slug, name)
+}
+
+// RenameProjectTx renames a project inside an existing transaction.
+func (s *Store) RenameProjectTx(ctx context.Context, tx *sql.Tx, slug, name string) (Project, error) {
+	return renameProjectQ(ctx, tx, slug, name)
+}
+
+func renameProjectQ(ctx context.Context, q queryer, slug, name string) (Project, error) {
 	now := time.Now().UTC()
-	res, err := s.db.ExecContext(ctx,
+	res, err := q.ExecContext(ctx,
 		`UPDATE projects SET name = ?, updated_at = ? WHERE slug = ?`,
 		name, dbTime(now), slug)
 	if err != nil {
@@ -184,22 +227,27 @@ func (s *Store) RenameProject(ctx context.Context, slug, name string) (Project, 
 	if n == 0 {
 		return Project{}, ErrNotFound
 	}
-	return s.getProjectBySlug(ctx, slug)
+	return getProjectBySlugQ(ctx, q, slug)
 }
 
 // ArchiveProject marks a project archived.
 func (s *Store) ArchiveProject(ctx context.Context, slug string) (Project, error) {
-	return s.setProjectArchived(ctx, slug, true)
+	return setProjectArchivedQ(ctx, s.db, slug, true)
 }
 
 // RestoreProject unarchives a project.
 func (s *Store) RestoreProject(ctx context.Context, slug string) (Project, error) {
-	return s.setProjectArchived(ctx, slug, false)
+	return setProjectArchivedQ(ctx, s.db, slug, false)
 }
 
-func (s *Store) setProjectArchived(ctx context.Context, slug string, archived bool) (Project, error) {
+// SetProjectArchivedTx sets the archived flag inside an existing transaction.
+func (s *Store) SetProjectArchivedTx(ctx context.Context, tx *sql.Tx, slug string, archived bool) (Project, error) {
+	return setProjectArchivedQ(ctx, tx, slug, archived)
+}
+
+func setProjectArchivedQ(ctx context.Context, q queryer, slug string, archived bool) (Project, error) {
 	now := time.Now().UTC()
-	res, err := s.db.ExecContext(ctx,
+	res, err := q.ExecContext(ctx,
 		`UPDATE projects SET archived = ?, updated_at = ? WHERE slug = ?`,
 		boolToInt(archived), dbTime(now), slug)
 	if err != nil {
@@ -212,28 +260,37 @@ func (s *Store) setProjectArchived(ctx context.Context, slug string, archived bo
 	if n == 0 {
 		return Project{}, ErrNotFound
 	}
-	return s.getProjectBySlug(ctx, slug)
+	return getProjectBySlugQ(ctx, q, slug)
 }
 
 // ReorderProjects assigns positions 0..n-1 in the given ID order.
 func (s *Store) ReorderProjects(ctx context.Context, ids []int64) error {
-	now := time.Now().UTC()
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
-		for i, id := range ids {
-			res, err := tx.ExecContext(ctx,
-				`UPDATE projects SET position = ?, updated_at = ? WHERE id = ?`,
-				i, dbTime(now), id)
-			if err != nil {
-				return err
-			}
-			n, err := res.RowsAffected()
-			if err != nil {
-				return err
-			}
-			if n == 0 {
-				return ErrNotFound
-			}
-		}
-		return nil
+		return reorderProjectsTx(ctx, tx, ids)
 	})
+}
+
+// ReorderProjectsTx reorders projects inside an existing transaction.
+func (s *Store) ReorderProjectsTx(ctx context.Context, tx *sql.Tx, ids []int64) error {
+	return reorderProjectsTx(ctx, tx, ids)
+}
+
+func reorderProjectsTx(ctx context.Context, tx *sql.Tx, ids []int64) error {
+	now := time.Now().UTC()
+	for i, id := range ids {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE projects SET position = ?, updated_at = ? WHERE id = ?`,
+			i, dbTime(now), id)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+	}
+	return nil
 }
