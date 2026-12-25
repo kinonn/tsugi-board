@@ -1,0 +1,61 @@
+# TsugiBoard — cross-platform development (.gitattributes)
+#
+# Canonical form in the repo: LF line endings, UTF-8, text files diffed as
+# text. Windows checkouts may convert to CRLF in the working tree only;
+# commits always store LF, so diffs stay clean across Linux/macOS/Windows.
+# The Go binary and Docker/CI steps run on Linux, where CRLF in scripts,
+# SQL migrations, go.mod/go.sum, or the Dockerfile breaks builds.
+
+# Default: let Git detect text files, normalize to LF on commit.
+* text=auto eol=lf
+
+# Explicitly text (never binary-detected, always LF). Extensions present
+# in this repo today; keep in sync when adding new file types.
+*.go    text eol=lf
+*.js    text eol=lf
+*.css   text eol=lf
+*.html  text eol=lf
+*.md    text eol=lf
+*.yaml  text eol=lf
+*.yml   text eol=lf
+*.json  text eol=lf
+*.sql   text eol=lf
+*.mod   text eol=lf
+*.sum   text eol=lf
+*.txt   text eol=lf
+
+# Extensionless / special files that must stay LF-exact.
+Dockerfile          text eol=lf
+LICENSE             text eol=lf
+.gitignore          text eol=lf
+.dockerignore       text eol=lf
+.gitattributes      text eol=lf
+.editorconfig       text eol=lf
+Makefile            text eol=lf
+*.sh                text eol=lf
+
+# Windows-only scripts (none in repo today): CRLF so cmd/PowerShell parse.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary: never converted, never diffed as text.
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.ico   binary
+*.webp  binary
+*.svg   binary
+*.woff  binary
+*.woff2 binary
+*.ttf   binary
+*.eot   binary
+*.pdf   binary
+*.zip   binary
+*.gz    binary
+*.tsugi binary
+
+# Generated / vendored content: no line-ending conversion, no noisy diffs.
+go.sum        text eol=lf -diff
+*.golden     text eol=lf -diff

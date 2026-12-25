@@ -1,7 +1,7 @@
 #  Feature Ledger
 
 Baseline snapshot:  public README/releases/docs observed **2026-12-25**.
-This ledger was seeded from the  design spec
+This ledger was seeded from the design spec
 (`docs/superpowers/specs/2026-12-25-tsugi-board-design.md`, §5 and §12) — no
  source code was read or copied. Future  behaviour changes
 enter only through the weekly review process (§9) and a reviewed PR; nothing

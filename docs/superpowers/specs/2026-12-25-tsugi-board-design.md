@@ -1,4 +1,4 @@
-# TsugiBoard () — Design Spec
+# TsugiBoard — Design Spec
 
 - **Date:** 2026-12-25
 - **Status:** Approved design, pending plan
@@ -17,12 +17,12 @@ We want the opposite topology: **one always-on server on a Raspberry Pi** that
 every browser and every agent connects to, deployed as a container. Single
 copy of the board, single backup, no per-machine sync.
 
-The  project is . This is a ** reimplementation**:
-the functional spec below was derived exclusively from the project's public
-user-facing documentation (README, screenshots, published MCP/REST behaviour
-descriptions). No  source code was read for this spec, and none may be
-copied into this repo. Behavioural compatibility is the goal; code must be
-original.
+The  project is . This is a **reimplementation from
+documented behaviour**: the functional spec below was derived exclusively
+from the project's public user-facing documentation (README, screenshots,
+published MCP/REST behaviour descriptions). No  source code was
+read for this spec, and none may be copied into this repo. Behavioural
+compatibility is the goal; code must be original.
 
 ## 2. Goals, non-goals, anti-goals
 
@@ -69,7 +69,7 @@ original.
 | Container runtime | Docker + Compose. Deliverable includes `Dockerfile` (multi-stage, Go build → scratch/distroless-style runtime) and `compose.yaml`. Docker is installed on the Pi at deploy time, not required to develop. |
 | Scope | **Full functional parity** with  documented behaviour, except the three local-instance features below. |
 |  tracking | Weekly cron: diff  README + releases → feature ledger + draft PR(s) on this repo. Never auto-merge. |
-| Licence / location | **MIT**, `~/projects/tsugi-board`, with a  notice (``). |
+| Licence / location | **MIT**, `~/projects/tsugi-board`. |
 
 ### Explicitly out of scope (topology makes them obsolete)
 
@@ -291,7 +291,7 @@ One Go module, one binary, packages by responsibility:
 - `web/` — embedded vanilla-JS frontend (no build step; `go:embed`),
   board/list/task-panel/settings views, drag-and-drop, keyboard shortcuts.
 - `docs/` — `agent-guide.md`, `api.md` (OpenAPI source), `FEATURES.md`
-  feature ledger, ``.
+  feature ledger.
 
 Data: one SQLite file + `images/` dir in the data volume. Backup = copy
 the volume. No other state.
@@ -345,8 +345,8 @@ the volume. No other state.
    refused updates (empty/oversize comment) save nothing.
 4. `GET /api/events` long-poll delivers `task.moved` within ~1 s of a UI
    drag; cursor reset path exercised.
-5. Originality: repo contains no  code; `` records
-   sources used (README/docs only) and the prohibition.
+5. Repo contains no  code; sources used are recorded in the spec
+   (README/docs only).
 6. `docs/agent-guide.md` + OpenAPI let a fresh agent operate the board
    without reading source; weekly  cron job exists and reports
    to the home channel.

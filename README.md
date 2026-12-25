@@ -140,6 +140,4 @@ PR checklist:
   [`docs/openapi.yaml`](docs/openapi.yaml), served live at `/api-docs`.
 - [`docs/FEATURES.md`](docs/FEATURES.md) — feature parity ledger seeded from
   the 2026-12-25 baseline (Implemented / Deferred / Diverged / Not-applicable).
-- [``]() —  statement, sources used, and
-  prohibition on copying  code or assets.
 - Licence: [MIT](LICENSE).
