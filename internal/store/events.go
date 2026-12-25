@@ -59,7 +59,17 @@ func (s *Store) AppendEventTx(ctx context.Context, tx *sql.Tx, ev Event) (Event,
 	}
 	ev.Seq = seq
 	ev.Cursor = EncodeCursor(seq)
+	s.markTxEvent(tx)
 	return ev, nil
+}
+
+// EventBounds returns the oldest and newest event sequence numbers currently
+// retained, or 0/0 when the log is empty.
+func (s *Store) EventBounds(ctx context.Context) (oldest, head int64, err error) {
+	err = s.db.QueryRowContext(ctx,
+		`SELECT COALESCE(MIN(seq), 0), COALESCE(MAX(seq), 0) FROM events`,
+	).Scan(&oldest, &head)
+	return oldest, head, err
 }
 
 // AppendEvent appends an event in its own transaction.

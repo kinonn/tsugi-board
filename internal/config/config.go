@@ -18,6 +18,7 @@ type Config struct {
 	DataDir         string
 	MCPHTTP         bool
 	EventsRetention int
+	ImageMaxBytes   int64
 	Hosts           []string // inert parity setting (§12.9)
 }
 
@@ -29,6 +30,7 @@ func Default() Config {
 		DataDir:         "./data",
 		MCPHTTP:         true,
 		EventsRetention: 1000,
+		ImageMaxBytes:   10 << 20,
 		Hosts:           []string{},
 	}
 }
@@ -39,6 +41,7 @@ type fileConfig struct {
 	DataDir         *string   `json:"data_dir"`
 	MCPHTTP         *bool     `json:"mcp_http"`
 	EventsRetention *int      `json:"events_retention"`
+	ImageMaxBytes   *int64    `json:"image_max_bytes"`
 	Hosts           *[]string `json:"hosts"`
 }
 
@@ -56,12 +59,13 @@ func loadArgs(args []string, lookupEnv func(string) (string, bool)) (Config, err
 	fs := flag.NewFlagSet("tsugi", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var (
-		flagConfig    string
-		flagPort      int
-		flagListen    string
-		flagDataDir   string
-		flagMCPHTTP   bool
-		flagRetention int
+		flagConfig        string
+		flagPort          int
+		flagListen        string
+		flagDataDir       string
+		flagMCPHTTP       bool
+		flagRetention     int
+		flagImageMaxBytes int64
 	)
 	fs.StringVar(&flagConfig, "config", "", "path to JSON config file")
 	fs.IntVar(&flagPort, "port", 0, "listen port")
@@ -69,6 +73,7 @@ func loadArgs(args []string, lookupEnv func(string) (string, bool)) (Config, err
 	fs.StringVar(&flagDataDir, "data-dir", "", "data directory")
 	fs.BoolVar(&flagMCPHTTP, "mcp-http", true, "enable MCP HTTP endpoint")
 	fs.IntVar(&flagRetention, "events-retention", 0, "events retention count")
+	fs.Int64Var(&flagImageMaxBytes, "image-max-bytes", 0, "maximum image upload size in bytes")
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
 	}
@@ -110,6 +115,9 @@ func loadArgs(args []string, lookupEnv func(string) (string, bool)) (Config, err
 		if fc.EventsRetention != nil {
 			cfg.EventsRetention = *fc.EventsRetention
 		}
+		if fc.ImageMaxBytes != nil {
+			cfg.ImageMaxBytes = *fc.ImageMaxBytes
+		}
 		if fc.Hosts != nil {
 			cfg.Hosts = append([]string{}, (*fc.Hosts)...)
 		}
@@ -142,6 +150,13 @@ func loadArgs(args []string, lookupEnv func(string) (string, bool)) (Config, err
 		}
 		cfg.EventsRetention = n
 	}
+	if v, ok := lookupEnv("TSUGI_IMAGE_MAX_BYTES"); ok && v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return Config{}, fmt.Errorf("config: TSUGI_IMAGE_MAX_BYTES: %w", err)
+		}
+		cfg.ImageMaxBytes = n
+	}
 	if v, ok := lookupEnv("TSUGI_HOSTS"); ok && v != "" {
 		hosts := []string{}
 		for _, part := range strings.Split(v, ",") {
@@ -167,12 +182,18 @@ func loadArgs(args []string, lookupEnv func(string) (string, bool)) (Config, err
 	if visited["events-retention"] {
 		cfg.EventsRetention = flagRetention
 	}
+	if visited["image-max-bytes"] {
+		cfg.ImageMaxBytes = flagImageMaxBytes
+	}
 
 	if cfg.Port < 1 || cfg.Port > 65535 {
 		return Config{}, fmt.Errorf("config: port %d out of range", cfg.Port)
 	}
 	if cfg.EventsRetention < 1 {
 		return Config{}, fmt.Errorf("config: events_retention must be >= 1")
+	}
+	if cfg.ImageMaxBytes < 1 {
+		return Config{}, fmt.Errorf("config: image_max_bytes must be >= 1")
 	}
 	if cfg.DataDir == "" {
 		return Config{}, fmt.Errorf("config: data_dir must not be empty")

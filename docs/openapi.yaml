@@ -1,0 +1,901 @@
+openapi: 3.0.3
+info:
+  title: TsugiBoard REST API
+  version: "1.0.0"
+  description: |
+    Server-first kanban REST API shared by the human web UI and scripts.
+
+    Security model: there is no authentication. Anyone who can reach the
+    server port can read and write everything on the board. Deploy on a
+    trusted LAN or Tailscale tailnet only.
+
+    Task JSON (TaskOut) is the stable script contract. Optional fields are
+    omitted when unset, disabled by board settings (priority), or hidden by
+    the hidden-properties setting (description, tags, url, comments, images).
+    Writes to hidden properties are rejected with HTTP 400 naming the property.
+
+    All state-changing calls append an event in the same transaction.
+
+    Event cursors are opaque strings with the documented shape
+    "<seq>.<hash-prefix>". Unknown, foreign, or trimmed cursors trigger a
+    reset response with `reset: true` and the current head cursor.
+servers:
+  - url: http://localhost:4242
+    description: Default local server
+tags:
+  - name: system
+  - name: board
+  - name: tasks
+  - name: comments
+  - name: images
+  - name: projects
+  - name: settings
+  - name: events
+
+paths:
+  /healthz:
+    get:
+      tags: [system]
+      summary: Container health check
+      responses:
+        "200":
+          description: Server is healthy
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: ok
+  /api-docs:
+    get:
+      tags: [system]
+      summary: OpenAPI 3 specification
+      responses:
+        "200":
+          description: OpenAPI YAML document
+          content:
+            application/yaml:
+              schema:
+                type: string
+  /:
+    get:
+      tags: [system]
+      summary: Embedded web application shell and static assets
+      responses:
+        "200":
+          description: Web UI HTML or static asset
+          content:
+            text/html:
+              schema:
+                type: string
+        "404":
+          description: Asset not found
+
+  /api/board:
+    get:
+      tags: [board]
+      summary: Board payload in board order
+      description: |
+        Returns tasks from enabled columns only, in column enum order
+        (backlog, todo, doing, review, done, closed) and position ascending
+        within each column. Done and closed columns are capped to the newest
+        50 tasks each unless `done=all`.
+      parameters:
+        - name: project
+          in: query
+          schema:
+            type: string
+          description: Project slug; omitted means all projects.
+        - name: done
+          in: query
+          schema:
+            type: string
+            enum: [all]
+          description: Pass `all` to return every done/closed task instead of newest 50.
+        - name: q
+          in: query
+          schema:
+            type: string
+          description: Filter grammar query (tags, status, ranges, etc.).
+      responses:
+        "200":
+          description: Board tasks in board order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tasks]
+                properties:
+                  tasks:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TaskOut"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/tasks:
+    post:
+      tags: [tasks]
+      summary: Create a task
+      description: Author/caller is recorded as `human` for REST mutations.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTask"
+      responses:
+        "201":
+          description: Created task
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskOut"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/tasks/{idOrRef}:
+    parameters:
+      - name: idOrRef
+        in: path
+        required: true
+        description: Global task id (e.g. `42`) or public ref `project-slug#number` (URL-encode `#` as `%23`).
+        schema:
+          type: string
+        examples:
+          numeric:
+            value: "42"
+          ref:
+            value: "api%2312"
+    get:
+      tags: [tasks]
+      summary: Get a task with comments and dependency refs
+      description: Direct fetch works even when the task's column or properties are hidden; hidden comments are omitted.
+      responses:
+        "200":
+          description: Task detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskDetail"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [tasks]
+      summary: Update a task atomically
+      description: |
+        Applies any subset of mutable fields plus an optional comment in one
+        transaction. Validation failures (empty/oversize comment, hidden
+        property, waits_on cycle, disabled column/priority, empty update)
+        save nothing. `comment` is capped at 16384 bytes by the service layer.
+        Moving to another project keeps the task number unless it collides,
+        in which case the next project number is allocated. Pure `position`
+        reorder emits no event.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PatchTask"
+      responses:
+        "200":
+          description: Updated task
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskOut"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    delete:
+      tags: [tasks]
+      summary: Delete a task
+      description: Permissive delete; removes waits_on references from other tasks and emits task.deleted.
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted:
+                    type: boolean
+                    example: true
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/tasks/{idOrRef}/comments:
+    parameters:
+      - name: idOrRef
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [comments]
+      summary: Add a comment
+      description: Author is always `human` for REST. Body must be non-empty and at most 16384 bytes; rejected when comments are hidden.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              additionalProperties: false
+              properties:
+                body:
+                  type: string
+      responses:
+        "201":
+          description: Created comment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommentOut"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/tasks/{idOrRef}/images:
+    parameters:
+      - name: idOrRef
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [images]
+      summary: Upload an image attachment
+      description: |
+        Multipart upload with a `file` part. Maximum file size is configurable
+        (default 10 MiB); oversized uploads return 413. Stored under
+        `<data>/images/<taskID>/<basename>`; filenames are reduced to a
+        traversal-safe basename. Rejected with 400 when images are hidden.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "201":
+          description: Stored image metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, filename, url]
+                properties:
+                  id:
+                    type: integer
+                    format: int64
+                  filename:
+                    type: string
+                  url:
+                    type: string
+                    example: /api/images/7/screenshot.png
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+
+  /api/images/{taskID}/{filename}:
+    parameters:
+      - name: taskID
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - name: filename
+        in: path
+        required: true
+        description: Stored basename only; path separators and `..` are rejected.
+        schema:
+          type: string
+    get:
+      tags: [images]
+      summary: Serve an uploaded image
+      description: Serves the stored file with content-type sniffing. Path traversal is impossible (basename validated against the task directory).
+      responses:
+        "200":
+          description: Image bytes
+          content:
+            image/*:
+              schema:
+                type: string
+                format: binary
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/projects:
+    get:
+      tags: [projects]
+      summary: List projects in sidebar order
+      description: Includes archived projects so clients can show the archived group and restore them.
+      responses:
+        "200":
+          description: Projects ordered by position
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [projects]
+                properties:
+                  projects:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Project"
+    post:
+      tags: [projects]
+      summary: Create a project
+      description: Allocates a unique slug from the name per the stable slug rules.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+      responses:
+        "201":
+          description: Created project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Project"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/projects/reorder:
+    put:
+      tags: [projects]
+      summary: Reorder projects
+      description: Assigns sidebar positions 0..n-1 in the supplied slug order and emits project.reordered.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slugs]
+              additionalProperties: false
+              properties:
+                slugs:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        "200":
+          description: Reordered
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok:
+                    type: boolean
+                    example: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/projects/{slug}:
+    parameters:
+      - name: slug
+        in: path
+        required: true
+        description: Immutable project slug.
+        schema:
+          type: string
+    patch:
+      tags: [projects]
+      summary: Rename a project
+      description: Changes the display name only; the slug is immutable and unknown fields are rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+      responses:
+        "200":
+          description: Updated project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Project"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/projects/{slug}/archive:
+    parameters:
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [projects]
+      summary: Archive a project
+      responses:
+        "200":
+          description: Archived project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Project"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/projects/{slug}/restore:
+    parameters:
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [projects]
+      summary: Restore an archived project
+      responses:
+        "200":
+          description: Restored project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Project"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/settings:
+    get:
+      tags: [settings]
+      summary: Get board settings
+      responses:
+        "200":
+          description: Persisted board settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Settings"
+    patch:
+      tags: [settings]
+      summary: Update board settings
+      description: Hides/unhides properties in place without mutating task rows, emits settings.updated, and trims events when retention is lowered.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SettingsPatch"
+      responses:
+        "200":
+          description: Updated settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Settings"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/events:
+    get:
+      tags: [events]
+      summary: Long-poll board events
+      description: |
+        Returns immediately when matching events after `since` exist, otherwise
+        waits up to `wait` seconds (default 25, max 60) and wakes on any
+        committed append. The cursor format is opaque (`<seq>.<hash-prefix>`).
+        Omit `since` to start at the current head. An unknown, foreign, or
+        trimmed cursor returns `reset: true`, an empty `events` array, and the
+        current head in `last`; the client must re-read the board then continue
+        from `last`. `project` filters to events whose project, from_project,
+        or to_project matches, so cross-project moves are visible to both.
+      parameters:
+        - name: since
+          in: query
+          schema:
+            type: string
+          description: Opaque cursor from a previous `last` value.
+        - name: wait
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 60
+            default: 25
+          description: Long-poll timeout in seconds; 0 returns immediately.
+        - name: project
+          in: query
+          schema:
+            type: string
+          description: Optional project slug filter.
+      responses:
+        "200":
+          description: Events since cursor
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events, last]
+                properties:
+                  events:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Event"
+                  last:
+                    type: string
+                    description: Cursor to pass as `since` on the next poll.
+                    example: "42.1a2b3c4d"
+                  reset:
+                    type: boolean
+                    description: Present and true when the supplied cursor was unknown and the client must re-read the board.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+components:
+  responses:
+    BadRequest:
+      description: Validation error, hidden property write, waits_on cycle, disabled column/priority, or malformed JSON
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Unknown task, project, image, or ref
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflict:
+      description: Conflicting state
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    TooLarge:
+      description: Request body or image upload exceeds the configured cap
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          example: "service: hidden property: tags"
+
+    TaskOut:
+      type: object
+      description: Stable script contract. Optional properties are omitted when unset, disabled, or hidden.
+      required: [id, project, number, ref, title, status, human, created_at, updated_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        project:
+          type: string
+        number:
+          type: integer
+        ref:
+          type: string
+          example: api#12
+        title:
+          type: string
+        description:
+          type: string
+        status:
+          type: string
+          enum: [backlog, todo, doing, review, done, closed]
+        tags:
+          type: array
+          items:
+            type: string
+        url:
+          type: string
+        human:
+          type: boolean
+        comments:
+          type: integer
+          description: Comment count (omitted when comments hidden)
+        images:
+          type: integer
+          description: Image count (omitted when images hidden)
+        priority:
+          type: string
+          enum: [P0, P1, P2, P3]
+        escalated:
+          type: boolean
+        taken_by:
+          type: string
+        waiting_on:
+          type: array
+          items:
+            type: string
+        waits_on:
+          type: array
+          items:
+            type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    TaskDetail:
+      type: object
+      required: [task, waits_on, blocks]
+      properties:
+        task:
+          $ref: "#/components/schemas/TaskOut"
+        comments:
+          type: array
+          description: Omitted when the comments property is hidden.
+          items:
+            $ref: "#/components/schemas/CommentOut"
+        waits_on:
+          type: array
+          description: Refs this task waits on.
+          items:
+            type: string
+        blocks:
+          type: array
+          description: Refs of tasks waiting on this task.
+          items:
+            type: string
+
+    CommentOut:
+      type: object
+      required: [id, task_id, body, author, created_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        task_id:
+          type: integer
+          format: int64
+        body:
+          type: string
+        author:
+          type: string
+          example: human
+        created_at:
+          type: string
+          format: date-time
+
+    CreateTask:
+      type: object
+      required: [project, title]
+      additionalProperties: false
+      properties:
+        project:
+          type: string
+          description: Project slug.
+        title:
+          type: string
+        description:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        url:
+          type: string
+        priority:
+          type: string
+          enum: [P0, P1, P2, P3]
+        status:
+          type: string
+          enum: [backlog, todo, doing, review, done, closed]
+        human:
+          type: boolean
+        escalated:
+          type: boolean
+        waits_on:
+          type: array
+          items:
+            type: string
+        position:
+          type: integer
+
+    PatchTask:
+      type: object
+      additionalProperties: false
+      description: At least one field or comment is required.
+      properties:
+        title:
+          type: string
+        description:
+          type: string
+        status:
+          type: string
+          enum: [backlog, todo, doing, review, done, closed]
+        tags:
+          type: array
+          items:
+            type: string
+        url:
+          type: string
+        human:
+          type: boolean
+        priority:
+          type: string
+          description: Priority value or empty string to clear.
+        project:
+          type: string
+          description: Move to project slug; keeps number unless collision.
+        waits_on:
+          type: array
+          items:
+            type: string
+          description: Replaces the full waits_on set.
+        escalated:
+          type: boolean
+        comment:
+          type: string
+          description: Optional atomic handoff comment (max 16384 bytes, non-empty if present).
+        position:
+          type: integer
+          description: Pure reorder when used alone (emits no event).
+
+    Project:
+      type: object
+      required: [id, slug, name, archived, position, created_at, updated_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        slug:
+          type: string
+        name:
+          type: string
+        archived:
+          type: boolean
+        position:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    Settings:
+      type: object
+      required:
+        - backlog_enabled
+        - closed_enabled
+        - priority_enabled
+        - hidden_properties
+        - theme
+        - language
+        - events_retention
+      properties:
+        backlog_enabled:
+          type: boolean
+          default: false
+        closed_enabled:
+          type: boolean
+          default: false
+        priority_enabled:
+          type: boolean
+          default: true
+        hidden_properties:
+          type: array
+          items:
+            type: string
+            enum: [description, tags, url, comments, images]
+        theme:
+          type: string
+          enum: [system, light, dark]
+        language:
+          type: string
+          enum: [en, zh]
+        events_retention:
+          type: integer
+          minimum: 1
+          default: 1000
+
+    SettingsPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        backlog_enabled:
+          type: boolean
+        closed_enabled:
+          type: boolean
+        priority_enabled:
+          type: boolean
+        hidden_properties:
+          type: array
+          items:
+            type: string
+            enum: [description, tags, url, comments, images]
+        theme:
+          type: string
+          enum: [system, light, dark]
+        language:
+          type: string
+          enum: [en, zh]
+        events_retention:
+          type: integer
+          minimum: 1
+
+    Event:
+      type: object
+      required: [id, at, kind]
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: Global monotonic event sequence.
+        at:
+          type: string
+          format: date-time
+        kind:
+          type: string
+          enum:
+            - task.created
+            - task.moved
+            - task.updated
+            - task.deleted
+            - comment.added
+            - project.created
+            - project.updated
+            - project.archived
+            - project.restored
+            - project.reordered
+            - settings.updated
+        task:
+          type: string
+          description: Task ref (`api#12`) where applicable.
+        project:
+          type: string
+        from:
+          type: string
+        to:
+          type: string
+        author:
+          type: string
+        from_project:
+          type: string
+          description: Set on cross-project task.moved events.
+        to_project:
+          type: string
+          description: Set on cross-project task.moved events.

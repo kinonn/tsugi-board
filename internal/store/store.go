@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -22,6 +23,55 @@ var migrationsFS embed.FS
 type Store struct {
 	db   *sql.DB
 	path string
+
+	mu         sync.Mutex
+	notifier   func()
+	txHasEvent map[*sql.Tx]bool
+}
+
+// SetEventNotifier registers a callback invoked after a transaction that
+// appended at least one event commits successfully. It is used by the HTTP
+// layer to wake long-poll waiters.
+func (s *Store) SetEventNotifier(fn func()) {
+	s.mu.Lock()
+	s.notifier = fn
+	s.mu.Unlock()
+}
+
+func (s *Store) trackTx(tx *sql.Tx) {
+	s.mu.Lock()
+	if s.txHasEvent == nil {
+		s.txHasEvent = make(map[*sql.Tx]bool)
+	}
+	s.txHasEvent[tx] = false
+	s.mu.Unlock()
+}
+
+func (s *Store) markTxEvent(tx *sql.Tx) {
+	s.mu.Lock()
+	if s.txHasEvent != nil {
+		if _, ok := s.txHasEvent[tx]; ok {
+			s.txHasEvent[tx] = true
+		}
+	}
+	s.mu.Unlock()
+}
+
+func (s *Store) finishTx(tx *sql.Tx) {
+	s.mu.Lock()
+	had := s.txHasEvent[tx]
+	delete(s.txHasEvent, tx)
+	notify := s.notifier
+	s.mu.Unlock()
+	if had && notify != nil {
+		notify()
+	}
+}
+
+func (s *Store) dropTx(tx *sql.Tx) {
+	s.mu.Lock()
+	delete(s.txHasEvent, tx)
+	s.mu.Unlock()
 }
 
 // Open opens (creating if needed) the SQLite database at path, applies
@@ -90,17 +140,25 @@ func (s *Store) WithTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	if err != nil {
 		return err
 	}
+	s.trackTx(tx)
 	defer func() {
 		if p := recover(); p != nil {
+			s.dropTx(tx)
 			_ = tx.Rollback()
 			panic(p)
 		}
 	}()
 	if err := fn(tx); err != nil {
+		s.dropTx(tx)
 		_ = tx.Rollback()
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		s.dropTx(tx)
+		return err
+	}
+	s.finishTx(tx)
+	return nil
 }
 
 func (s *Store) migrate(ctx context.Context) error {

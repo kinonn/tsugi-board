@@ -535,6 +535,115 @@ func (s *Service) GetTask(ctx context.Context, ref TaskRef) (TaskOut, []CommentO
 	return out, comments, err
 }
 
+// TaskDetail is a task plus its comments thread, waits_on refs and reverse
+// "blocks" refs (tasks waiting on this one). Comments is nil when the comments
+// property is hidden.
+type TaskDetail struct {
+	Task     TaskOut
+	Comments []CommentOut
+	WaitsOn  []string
+	Blocks   []string
+}
+
+// GetTaskDetail returns the task view payload used by GET /api/tasks/<ref>
+// and MCP get_task in one consistent transaction.
+func (s *Service) GetTaskDetail(ctx context.Context, ref TaskRef) (TaskDetail, error) {
+	var out TaskDetail
+	err := s.store.WithTx(ctx, func(tx *sql.Tx) error {
+		settings, err := s.store.GetSettingsTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		tv, err := s.taskTx(ctx, tx, ref)
+		if err != nil {
+			return err
+		}
+		detail := TaskDetail{
+			WaitsOn: append([]string{}, tv.WaitsOnRefs...),
+			Blocks:  []string{},
+		}
+		if detail.WaitsOn == nil {
+			detail.WaitsOn = []string{}
+		}
+		detail.Task = Project(tv, nil, settings)
+		if !hiddenProperty(settings, "comments") {
+			rows, err := s.store.ListCommentsTx(ctx, tx, tv.ID)
+			if err != nil {
+				return err
+			}
+			detail.Comments = make([]CommentOut, 0, len(rows))
+			for _, c := range rows {
+				detail.Comments = append(detail.Comments, CommentOut{
+					ID: c.ID, TaskID: c.TaskID, Body: c.Body, Author: c.Author, CreatedAt: c.CreatedAt,
+				})
+			}
+			detail.Task = Project(tv, rows, settings)
+		}
+		views, err := s.store.ListTaskViewsTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, other := range views {
+			if other.ID == tv.ID {
+				continue
+			}
+			blocks := false
+			for _, dep := range other.WaitsOn {
+				if dep == tv.ID {
+					blocks = true
+					break
+				}
+			}
+			if blocks {
+				detail.Blocks = append(detail.Blocks, viewRef(other))
+			}
+		}
+		out = detail
+		return nil
+	})
+	return out, err
+}
+
+// AddImage records an uploaded image attachment for a task after enforcing
+// hidden-property rules, and emits task.updated in the same transaction.
+func (s *Service) AddImage(ctx context.Context, ref TaskRef, filename string, caller ...string) (store.Image, error) {
+	if strings.TrimSpace(filename) == "" {
+		return store.Image{}, fmt.Errorf("%w: filename is required", ErrValidation)
+	}
+	author := eventAuthor(caller)
+	var out store.Image
+	err := s.store.WithTx(ctx, func(tx *sql.Tx) error {
+		settings, err := s.store.GetSettingsTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if hiddenProperty(settings, "images") {
+			return hiddenErr("images")
+		}
+		tv, err := s.taskTx(ctx, tx, ref)
+		if err != nil {
+			return err
+		}
+		img, err := s.store.AddImageTx(ctx, tx, tv.ID, filename)
+		if err != nil {
+			return err
+		}
+		if _, err := s.store.AppendEventTx(ctx, tx, store.Event{
+			Kind:        store.EventTaskUpdated,
+			TaskRef:     viewRef(tv),
+			ProjectSlug: viewSlug(tv),
+			Author:      author,
+			TaskID:      tv.ID,
+			ProjectID:   tv.ProjectID,
+		}); err != nil {
+			return err
+		}
+		out = img
+		return nil
+	})
+	return out, err
+}
+
 func statusRank(status store.TaskStatus) int {
 	for i, s := range store.ColumnOrder {
 		if s == status {
@@ -563,7 +672,7 @@ func listSortLess(a, b TaskOut, projectPos map[string]int, statusOrder map[store
 func (s *Service) ListTasks(ctx context.Context, query string, project string) ([]TaskOut, error) {
 	expr, err := filter.Parse(query)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrValidation, err)
 	}
 	includeDone, includeClosed := false, false
 	for _, term := range expr.Terms {
@@ -673,7 +782,7 @@ func taskOutView(out TaskOut, views []store.TaskView) (store.TaskView, bool) {
 func (s *Service) Board(ctx context.Context, project, query string, doneAll ...bool) (map[store.TaskStatus][]TaskOut, error) {
 	expr, err := filter.Parse(query)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrValidation, err)
 	}
 	includeAllDone := len(doneAll) > 0 && doneAll[0]
 	projectSlug := strings.TrimSpace(project)
@@ -1251,6 +1360,11 @@ func normalizeHiddenProperties(props []string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// GetSettings returns the persisted board settings.
+func (s *Service) GetSettings(ctx context.Context) (store.Settings, error) {
+	return s.store.GetSettings(ctx)
 }
 
 // SetSettings applies board settings, hides/unhides in place (never mutating

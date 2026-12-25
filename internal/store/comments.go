@@ -74,8 +74,19 @@ func listCommentsQ(ctx context.Context, q queryer, taskID int64) ([]Comment, err
 
 // AddImage records image attachment metadata for a task.
 func (s *Store) AddImage(ctx context.Context, taskID int64, filename string) (Image, error) {
+	var out Image
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		out, err = s.AddImageTx(ctx, tx, taskID, filename)
+		return err
+	})
+	return out, err
+}
+
+// AddImageTx records image attachment metadata inside an existing transaction.
+func (s *Store) AddImageTx(ctx context.Context, tx *sql.Tx, taskID int64, filename string) (Image, error) {
 	now := time.Now().UTC()
-	res, err := s.db.ExecContext(ctx,
+	res, err := tx.ExecContext(ctx,
 		`INSERT INTO images(task_id, filename, created_at) VALUES(?, ?, ?)`,
 		taskID, filename, dbTime(now))
 	if err != nil {
