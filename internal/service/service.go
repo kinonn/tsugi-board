@@ -1476,6 +1476,51 @@ func (s *Service) ListProjects(ctx context.Context, includeArchivedWithNoOpen bo
 	return s.store.ListProjects(ctx, includeArchivedWithNoOpen)
 }
 
+// ProjectSummary is the MCP-facing project shape. OpenCount counts tasks whose
+// status is not done or closed.
+type ProjectSummary struct {
+	Slug      string `json:"slug"`
+	Name      string `json:"name"`
+	Archived  bool   `json:"archived"`
+	OpenCount int    `json:"open_count"`
+}
+
+// ListProjectsSummary returns projects in sidebar order (excluding archived
+// projects with no open tasks) with their open task counts.
+func (s *Service) ListProjectsSummary(ctx context.Context) ([]ProjectSummary, error) {
+	out := []ProjectSummary{}
+	err := s.store.WithTx(ctx, func(tx *sql.Tx) error {
+		projects, err := s.store.ListProjectsTx(ctx, tx, false)
+		if err != nil {
+			return err
+		}
+		views, err := s.store.ListTaskViewsTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		open := make(map[int64]int, len(projects))
+		for _, v := range views {
+			if v.Status != store.StatusDone && v.Status != store.StatusClosed {
+				open[v.ProjectID]++
+			}
+		}
+		out = make([]ProjectSummary, 0, len(projects))
+		for _, p := range projects {
+			out = append(out, ProjectSummary{
+				Slug:      p.Slug,
+				Name:      p.Name,
+				Archived:  p.Archived,
+				OpenCount: open[p.ID],
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func eventAuthor(caller []string) string {
 	if len(caller) > 0 && caller[0] != "" {
 		return caller[0]

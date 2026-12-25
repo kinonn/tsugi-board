@@ -12,16 +12,22 @@ import (
 
 	"tsugi-board/internal/config"
 	"tsugi-board/internal/httpapi"
+	"tsugi-board/internal/mcpserver"
 	"tsugi-board/internal/service"
 	"tsugi-board/internal/store"
 )
 
 func newHandler(cfg config.Config, st *store.Store) http.Handler {
-	return httpapi.New(st, service.New(st), httpapi.Config{
+	svc := service.New(st)
+	apiCfg := httpapi.Config{
 		DataDir:       cfg.DataDir,
 		ImageMaxBytes: cfg.ImageMaxBytes,
 		MCPHTTP:       cfg.MCPHTTP,
-	})
+	}
+	if cfg.MCPHTTP {
+		apiCfg.MCPHandler = mcpserver.New(svc)
+	}
+	return httpapi.New(st, svc, apiCfg)
 }
 
 func main() {
