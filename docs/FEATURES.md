@@ -81,3 +81,16 @@ Status values: **Implemented**, **Deferred**, **Diverged**, **Not-applicable**.
 | 8 | Dockerfile multi-stage non-root distroless runtime, healthcheck on `/healthz`, arm64+amd64 | Implemented | Authored and statically reviewed; build/run verification pending CI/Pi |
 | 8 | Compose single service, configurable port, named volume, restart policy | Implemented | Authored; compose parsing checked locally, runtime pending |
 | 8 | CI vet/test/race and tag release binaries + multi-arch image | Implemented | Workflow authored; first run pending push/tag |
+
+## End-to-end acceptance verification (Task 9, spec §11)
+
+Mechanically verified against the real server mux (REST + MCP + embedded web)
+and real MCP client in `internal/e2e/e2e_test.go`:
+
+| Spec §11 criterion | Test |
+|---|---|
+| 2 Human flow: project/tasks (tags, priority, human, waits-on), column moves incl. backlog/closed, comments, image upload/fetch, every filter qualifier group, archive/restore + MCP exclusion | `TestSpec11HumanFlow` |
+| 3 Agent flow: six-tool MCP surface, `add_task`, `next_task` skips human/waiting/closed/backlog/done, atomic `update_task` handoff to review+escalated with clientInfo attribution, oversize/empty comment refusals save nothing | `TestSpec11AgentMCPFlow` |
+| 4 Events: PATCH move long-poll `task.moved` <=1s, unknown cursor `reset:true`, cross-project move two events under both projects, settings toggle `settings.updated` | `TestSpec11EventsLongPoll` |
+| 2/4 Toggles: backlog off excludes board/list while direct fetch works, re-enable restores order+priorities; hidden tags reject REST+MCP writes and omit reads | `TestSpec11ToggleHideRestore` |
+| 2/5 CLI: in-process `add` prints ref; md/json export contains task+comment and hidden-column tasks via all-status export read (Implemented-after-fix) | `TestSpec11CLIRoundTripAndExport` |
