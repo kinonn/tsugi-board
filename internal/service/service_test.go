@@ -1015,3 +1015,92 @@ func TestSetSettingsRetentionTrim(t *testing.T) {
 		t.Errorf("trimmed event seqs = %d,%d; want newest two including new settings.updated", after[0].Seq, after[1].Seq)
 	}
 }
+
+// ExportTasks (GET /api/tasks?all=true backup read) includes every status even
+// when backlog/closed columns are hidden in place; Board and ListTasks keep
+// §12.2 hidden-column exclusion semantics.
+func TestExportTasksIncludesHiddenColumns(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := openService(t)
+	p := mustProject(t, svc, "API")
+	setSettings(t, svc, service.SettingsPatch{
+		BacklogEnabled: ptr(true),
+		ClosedEnabled:  ptr(true),
+	})
+
+	backlog := mustCreate(t, svc, service.CreateInput{
+		Project: p.Slug, Title: "backlog hidden", Status: store.StatusBacklog,
+		Priority: ptr("P0"), Position: 2,
+	}, "human")
+	todo := mustCreate(t, svc, service.CreateInput{
+		Project: p.Slug, Title: "todo visible", Status: store.StatusTodo,
+		Position: 1,
+	}, "human")
+	closed := mustCreate(t, svc, service.CreateInput{
+		Project: p.Slug, Title: "closed hidden", Status: store.StatusClosed,
+		Priority: ptr("P1"), Position: 3,
+	}, "human")
+
+	setSettings(t, svc, service.SettingsPatch{
+		BacklogEnabled: ptr(false),
+		ClosedEnabled:  ptr(false),
+	})
+
+	board, err := svc.Board(ctx, p.Slug, "", true)
+	if err != nil {
+		t.Fatalf("Board: %v", err)
+	}
+	if _, ok := board[store.StatusBacklog]; ok {
+		t.Errorf("hidden backlog column present in board map")
+	}
+	if _, ok := board[store.StatusClosed]; ok {
+		t.Errorf("hidden closed column present in board map")
+	}
+	if got := board[store.StatusTodo]; len(got) != 1 || got[0].Ref != todo.Ref {
+		t.Errorf("board todo = %+v, want only %s", got, todo.Ref)
+	}
+
+	listed, err := svc.ListTasks(ctx, "", p.Slug)
+	if err != nil {
+		t.Fatalf("ListTasks: %v", err)
+	}
+	if len(listed) != 1 || listed[0].Ref != todo.Ref {
+		t.Errorf("ListTasks = %+v, want only %s", listed, todo.Ref)
+	}
+
+	exported, err := svc.ExportTasks(ctx, p.Slug)
+	if err != nil {
+		t.Fatalf("ExportTasks: %v", err)
+	}
+	wantOrder := []struct {
+		ref    string
+		status store.TaskStatus
+		prio   string
+	}{
+		{backlog.Ref, store.StatusBacklog, "P0"},
+		{todo.Ref, store.StatusTodo, ""},
+		{closed.Ref, store.StatusClosed, "P1"},
+	}
+	if len(exported) != len(wantOrder) {
+		t.Fatalf("ExportTasks len = %d, want %d: %+v", len(exported), len(wantOrder), exported)
+	}
+	for i, want := range wantOrder {
+		got := exported[i]
+		if got.Ref != want.ref || got.Status != want.status {
+			t.Errorf("ExportTasks[%d] = ref %q status %q, want %q %q",
+				i, got.Ref, got.Status, want.ref, want.status)
+		}
+		if want.prio == "" {
+			if got.Priority != nil {
+				t.Errorf("ExportTasks[%d] priority = %v, want unset", i, *got.Priority)
+			}
+		} else if got.Priority == nil || *got.Priority != want.prio {
+			t.Errorf("ExportTasks[%d] priority = %v, want %s", i, got.Priority, want.prio)
+		}
+	}
+
+	empty, err := svc.ExportTasks(ctx, "missing-project")
+	if err != nil || empty == nil || len(empty) != 0 {
+		t.Errorf("ExportTasks unknown project = %#v err=%v, want empty non-nil slice", empty, err)
+	}
+}

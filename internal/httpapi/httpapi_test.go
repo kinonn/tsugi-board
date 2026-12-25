@@ -880,3 +880,75 @@ func TestHealthDocsWebAndMCPDisabled(t *testing.T) {
 		t.Fatalf("board after direct service create = %+v", board.Tasks)
 	}
 }
+
+func TestExportTasksAllIncludesHiddenColumns(t *testing.T) {
+	env := newTestEnv(t)
+	env.createProject("API")
+	env.doJSON(http.MethodPatch, "/api/settings", map[string]any{
+		"backlog_enabled": true,
+		"closed_enabled":  true,
+	}, http.StatusOK, nil)
+
+	backlog := env.createTask(map[string]any{
+		"project": "api", "title": "hidden backlog", "status": "backlog",
+		"priority": "P1", "position": 2,
+	})
+	todo := env.createTask(map[string]any{
+		"project": "api", "title": "visible todo", "status": "todo", "position": 1,
+	})
+	closed := env.createTask(map[string]any{
+		"project": "api", "title": "hidden closed", "status": "closed",
+		"priority": "P0", "position": 3,
+	})
+
+	env.doJSON(http.MethodPatch, "/api/settings", map[string]any{
+		"backlog_enabled": false,
+		"closed_enabled":  false,
+	}, http.StatusOK, nil)
+
+	// Board excludes hidden columns.
+	var board struct {
+		Tasks []service.TaskOut `json:"tasks"`
+	}
+	env.doJSON(http.MethodGet, "/api/board?project=api", nil, http.StatusOK, &board)
+	if len(board.Tasks) != 1 || board.Tasks[0].ID != todo.ID {
+		t.Fatalf("board with hidden columns = %+v, want only todo %s", board.Tasks, todo.Ref)
+	}
+
+	// The export read requires all=true explicitly.
+	if status, _ := env.do(http.MethodGet, "/api/tasks?project=api", nil); status != http.StatusBadRequest {
+		t.Fatalf("GET /api/tasks without all=true = %d, want 400", status)
+	}
+
+	var exported struct {
+		Tasks []service.TaskOut `json:"tasks"`
+	}
+	env.doJSON(http.MethodGet, "/api/tasks?all=true&project=api", nil, http.StatusOK, &exported)
+	if len(exported.Tasks) != 3 {
+		t.Fatalf("GET /api/tasks?all=true len = %d, want 3: %+v", len(exported.Tasks), exported.Tasks)
+	}
+	want := []struct {
+		id     int64
+		status store.TaskStatus
+	}{
+		{backlog.ID, store.StatusBacklog},
+		{todo.ID, store.StatusTodo},
+		{closed.ID, store.StatusClosed},
+	}
+	for i, w := range want {
+		got := exported.Tasks[i]
+		if got.ID != w.id || got.Status != w.status {
+			t.Errorf("exported[%d] = id %d status %q, want id %d status %q",
+				i, got.ID, got.Status, w.id, w.status)
+		}
+	}
+
+	// Project scoping and empty result shape.
+	var other struct {
+		Tasks []service.TaskOut `json:"tasks"`
+	}
+	env.doJSON(http.MethodGet, "/api/tasks?all=true&project=other", nil, http.StatusOK, &other)
+	if other.Tasks == nil || len(other.Tasks) != 0 {
+		t.Fatalf("GET /api/tasks?all=true&project=other = %#v, want empty array", other.Tasks)
+	}
+}

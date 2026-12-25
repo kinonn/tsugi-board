@@ -4,6 +4,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -168,6 +169,13 @@ func newAPIClient(base string) *apiClient {
 	return &apiClient{base: base, hc: &http.Client{Timeout: 60 * time.Second}}
 }
 
+type apiHTTPError struct {
+	status int
+	msg    string
+}
+
+func (e *apiHTTPError) Error() string { return e.msg }
+
 func (c *apiClient) doJSON(method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
@@ -195,7 +203,7 @@ func (c *apiClient) doJSON(method, path string, in, out any) error {
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("%s", apiErrorText(resp.StatusCode, data))
+		return &apiHTTPError{status: resp.StatusCode, msg: apiErrorText(resp.StatusCode, data)}
 	}
 	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {
@@ -342,20 +350,35 @@ func runExport(args []string, globalServer string, stdout, stderr io.Writer, get
 		return 1
 	}
 	query := url.Values{}
-	query.Set("done", "all")
+	query.Set("all", "true")
 	if project != "" {
 		query.Set("project", project)
 	}
-	var boardResp struct {
+	var tasksResp struct {
 		Tasks []service.TaskOut `json:"tasks"`
 	}
-	if err := c.doJSON(http.MethodGet, "/api/board?"+query.Encode(), nil, &boardResp); err != nil {
-		fmt.Fprintf(stderr, "tsugi: %v\n", err)
-		return 1
+	if err := c.doJSON(http.MethodGet, "/api/tasks?"+query.Encode(), nil, &tasksResp); err != nil {
+		// Older servers lack the export read; fall back to the board payload.
+		var he *apiHTTPError
+		if errors.As(err, &he) && he.status == http.StatusNotFound {
+			boardQuery := url.Values{}
+			boardQuery.Set("done", "all")
+			if project != "" {
+				boardQuery.Set("project", project)
+			}
+			tasksResp.Tasks = nil
+			if berr := c.doJSON(http.MethodGet, "/api/board?"+boardQuery.Encode(), nil, &tasksResp); berr != nil {
+				fmt.Fprintf(stderr, "tsugi: %v\n", berr)
+				return 1
+			}
+		} else {
+			fmt.Fprintf(stderr, "tsugi: %v\n", err)
+			return 1
+		}
 	}
 
-	tasks := make([]service.TaskOut, 0, len(boardResp.Tasks))
-	for _, task := range boardResp.Tasks {
+	tasks := make([]service.TaskOut, 0, len(tasksResp.Tasks))
+	for _, task := range tasksResp.Tasks {
 		if project != "" && !strings.EqualFold(task.Project, project) {
 			continue
 		}

@@ -113,6 +113,47 @@ paths:
           $ref: "#/components/responses/BadRequest"
 
   /api/tasks:
+    get:
+      tags: [tasks]
+      summary: Export-support read of every task across all statuses
+      description: |
+        Explicit backup/export read requiring `all=true`. Returns every task
+        in every status and column, including backlog and closed tasks whose
+        columns are currently disabled/hidden in board settings. This is the
+        direct-fetch parity rule for scripted backup/export: hiding a column
+        is a board/list/agent view rule (§12.2), not data deletion. Ordered by
+        project sidebar position, column enum order, then position/created/id.
+        Board (`GET /api/board`), `list_tasks`, and `next_task` keep their
+        hidden-column exclusion semantics. TaskOut still omits properties
+        hidden by the hidden-properties setting.
+      parameters:
+        - name: all
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: ["true"]
+          description: Must be `true`; missing/other values return 400.
+        - name: project
+          in: query
+          schema:
+            type: string
+          description: Optional project slug filter (case-insensitive).
+      responses:
+        "200":
+          description: Every task in all statuses (including hidden columns)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tasks]
+                properties:
+                  tasks:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TaskOut"
+        "400":
+          $ref: "#/components/responses/BadRequest"
     post:
       tags: [tasks]
       summary: Create a task

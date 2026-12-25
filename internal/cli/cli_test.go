@@ -180,6 +180,8 @@ func TestServerURLPrecedence(t *testing.T) {
 // statuses (including done and closed), and per-task detail with comments.
 type exportFixture struct {
 	mu             sync.Mutex
+	tasksAll       string
+	tasksProject   string
 	boardDone      string
 	boardProject   string
 	detailRequests []string
@@ -216,6 +218,27 @@ func newExportServer(t *testing.T, fx *exportFixture) *httptest.Server {
 			_, _ = io.WriteString(w, `{"projects":[`+
 				`{"id":2,"slug":"zeta","name":"Project Zeta","archived":false,"position":0,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"},`+
 				`{"id":1,"slug":"alpha","name":"Alpha","archived":false,"position":1,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}]}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/tasks":
+			all := r.URL.Query().Get("all")
+			project := r.URL.Query().Get("project")
+			fx.mu.Lock()
+			fx.tasksAll = all
+			fx.tasksProject = project
+			fx.mu.Unlock()
+			if all != "true" {
+				http.Error(w, `{"error":"all=true is required"}`, http.StatusBadRequest)
+				return
+			}
+			selected := tasks
+			if project != "" {
+				selected = nil
+				for _, task := range tasks {
+					if task["project"] == project {
+						selected = append(selected, task)
+					}
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"tasks": selected})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/board":
 			fx.mu.Lock()
 			fx.boardDone = r.URL.Query().Get("done")
@@ -280,11 +303,14 @@ func TestExportMarkdownGolden(t *testing.T) {
 	if out.String() != want {
 		t.Errorf("markdown export mismatch\n--- got ---\n%s\n--- want ---\n%s", out.String(), want)
 	}
-	if fx.boardDone != "all" {
-		t.Errorf("board done query = %q, want all", fx.boardDone)
+	if fx.tasksAll != "true" {
+		t.Errorf("export all query = %q, want true", fx.tasksAll)
 	}
-	if fx.boardProject != "" {
-		t.Errorf("board project query = %q, want empty", fx.boardProject)
+	if fx.tasksProject != "" {
+		t.Errorf("export project query = %q, want empty", fx.tasksProject)
+	}
+	if fx.boardDone != "" {
+		t.Errorf("legacy board endpoint used (%q), want export read /api/tasks?all=true", fx.boardDone)
 	}
 	wantRefs := []string{"zeta#1", "zeta#2", "zeta#3", "alpha#1", "alpha#2"}
 	if !reflect.DeepEqual(fx.detailRequests, wantRefs) {
@@ -322,8 +348,8 @@ func TestExportProjectFilterAndOutputFile(t *testing.T) {
 	if errb.Len() != 0 {
 		t.Errorf("stderr = %q", errb.String())
 	}
-	if fx.boardProject != "zeta" {
-		t.Errorf("board project query = %q, want zeta", fx.boardProject)
+	if fx.tasksProject != "zeta" {
+		t.Errorf("export project query = %q, want zeta", fx.tasksProject)
 	}
 	body, err := os.ReadFile(outFile)
 	if err != nil {
@@ -336,8 +362,8 @@ func TestExportProjectFilterAndOutputFile(t *testing.T) {
 	if strings.Contains(text, "alpha#1") || strings.Contains(text, "alpha#2") {
 		t.Errorf("filtered export leaked alpha tasks:\n%s", text)
 	}
-	if fx.boardDone != "all" {
-		t.Errorf("board done query = %q, want all", fx.boardDone)
+	if fx.tasksAll != "true" {
+		t.Errorf("export all query = %q, want true", fx.tasksAll)
 	}
 }
 
@@ -465,5 +491,154 @@ func TestAddUsageErrors(t *testing.T) {
 		if !strings.Contains(errb.String(), "usage:") {
 			t.Errorf("args %v: stderr = %q, want usage", args, errb.String())
 		}
+	}
+}
+
+func TestExportIncludesHiddenColumnTasksFromAllStatusesRead(t *testing.T) {
+	tasks := []map[string]any{
+		{"id": 1, "project": "zeta", "number": 1, "ref": "zeta#1", "title": "Todo visible", "status": "todo", "human": false, "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:05:05Z"},
+		{"id": 2, "project": "zeta", "number": 2, "ref": "zeta#2", "title": "Backlog hidden", "status": "backlog", "human": false, "created_at": "2026-01-02T03:06:05Z", "updated_at": "2026-01-02T03:07:05Z"},
+		{"id": 3, "project": "zeta", "number": 3, "ref": "zeta#3", "title": "Closed hidden", "status": "closed", "human": false, "created_at": "2026-01-02T03:08:05Z", "updated_at": "2026-01-02T03:09:05Z"},
+	}
+	byRef := map[string]map[string]any{}
+	for _, task := range tasks {
+		byRef[task["ref"].(string)] = task
+	}
+	var (
+		mu          sync.Mutex
+		tasksAll    string
+		boardCalled bool
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/projects":
+			_, _ = io.WriteString(w, `{"projects":[{"id":1,"slug":"zeta","name":"Zeta","archived":false,"position":0,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}]}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/tasks":
+			all := r.URL.Query().Get("all")
+			mu.Lock()
+			tasksAll = all
+			mu.Unlock()
+			if all != "true" {
+				http.Error(w, `{"error":"all=true is required"}`, http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"tasks": tasks})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/board":
+			mu.Lock()
+			boardCalled = true
+			mu.Unlock()
+			// Hidden columns excluded: only the todo task is present.
+			_ = json.NewEncoder(w).Encode(map[string]any{"tasks": tasks[:1]})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/tasks/"):
+			escaped := strings.TrimPrefix(r.URL.EscapedPath(), "/api/tasks/")
+			ref, err := url.PathUnescape(escaped)
+			if err != nil {
+				http.Error(w, "bad ref", http.StatusBadRequest)
+				return
+			}
+			task, ok := byRef[ref]
+			if !ok {
+				http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"task": task, "comments": []any{}, "waits_on": []string{}, "blocks": []string{},
+			})
+		default:
+			http.Error(w, "unexpected route "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	var out, errb bytes.Buffer
+	code := Main([]string{"export", "-f", "json", "--server", srv.URL}, &out, &errb, noEnv, "dev")
+	if code != 0 {
+		t.Fatalf("code=%d stderr=%q", code, errb.String())
+	}
+	var exported struct {
+		Tasks []service.TaskOut `json:"tasks"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &exported); err != nil {
+		t.Fatalf("decode export json: %v\n%s", err, out.String())
+	}
+	gotRefs := map[string]bool{}
+	for _, task := range exported.Tasks {
+		gotRefs[task.Ref] = true
+	}
+	for _, want := range []string{"zeta#1", "zeta#2", "zeta#3"} {
+		if !gotRefs[want] {
+			t.Errorf("export missing %s (all statuses required): %v", want, gotRefs)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if tasksAll != "true" {
+		t.Errorf("GET /api/tasks all query = %q, want true", tasksAll)
+	}
+	if boardCalled {
+		t.Errorf("export used /api/board instead of /api/tasks?all=true")
+	}
+}
+
+func TestExportFallsBackToBoardWhenAllStatusesReadUnavailable(t *testing.T) {
+	task := map[string]any{
+		"id": 7, "project": "alpha", "number": 1, "ref": "alpha#1",
+		"title": "Fallback task", "status": "todo", "human": false,
+		"created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-01-02T03:05:05Z",
+	}
+	var (
+		mu         sync.Mutex
+		tasksHits  int
+		boardDone  string
+		boardCalls int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/projects":
+			_, _ = io.WriteString(w, `{"projects":[{"id":1,"slug":"alpha","name":"Alpha","archived":false,"position":0,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}]}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/tasks":
+			mu.Lock()
+			tasksHits++
+			mu.Unlock()
+			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/board":
+			mu.Lock()
+			boardCalls++
+			boardDone = r.URL.Query().Get("done")
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"tasks": []map[string]any{task}})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/tasks/"):
+			escaped := strings.TrimPrefix(r.URL.EscapedPath(), "/api/tasks/")
+			ref, err := url.PathUnescape(escaped)
+			if err != nil || ref != "alpha#1" {
+				http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"task": task, "comments": []any{}, "waits_on": []string{}, "blocks": []string{},
+			})
+		default:
+			http.Error(w, "unexpected route "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	var out, errb bytes.Buffer
+	code := Main([]string{"export", "-f", "md", "--server", srv.URL}, &out, &errb, noEnv, "dev")
+	if code != 0 {
+		t.Fatalf("code=%d stderr=%q", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "alpha#1") || !strings.Contains(out.String(), "Fallback task") {
+		t.Fatalf("fallback export missing task:\n%s", out.String())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if tasksHits == 0 {
+		t.Errorf("export never attempted /api/tasks?all=true")
+	}
+	if boardCalls != 1 || boardDone != "all" {
+		t.Errorf("fallback board calls=%d done=%q, want 1 call with done=all", boardCalls, boardDone)
 	}
 }

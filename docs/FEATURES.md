@@ -48,7 +48,7 @@ Status values: **Implemented**, **Deferred**, **Diverged**, **Not-applicable**.
 | 5.5 | Project resolution from caller git remote | Diverged | Server cannot see caller repo; agents pass `project` explicitly |
 | 5.6 | Shared filter grammar: AND, negation, quotes, all documented qualifiers, ranges, counts, dates, `id:` forms | Implemented | §12.6 semantics; parser/matcher shared by REST/MCP/UI |
 | 5.6 | Hidden properties cannot be filtered or bypassed | Implemented | Filter terms on hidden properties match nothing |
-| 5.7 | CLI thin HTTP client: `add`, `export` (md/json), `mcp`, `--version`, `--server`/`TSUGI_SERVER_URL` | Implemented | §12.10 export shape; single file output |
+| 5.7 | CLI thin HTTP client: `add`, `export` (md/json), `mcp`, `--version`, `--server`/`TSUGI_SERVER_URL` | Implemented | §12.10 export shape; single file output; export reads all statuses via `GET /api/tasks?all=true` (Implemented-after-fix in Task 9) with graceful fallback to `/api/board?done=all` on older servers |
 | 5.7 | `connect`, `share`, `join`, `sync`, `service`, `update` subcommands | Diverged | Not present; central server deployment replaces them |
 | 5.7 | `mcp` subcommand prints MCP URL + client config snippets | Implemented | Claude Code, Codex, Gemini CLI snippets |
 | 5.8 | Server config via file/env/flags with defaults port 4242, listen, data_dir, mcp_http, retention, image cap, hosts | Implemented | Env wins over file; explicit flags override both |
@@ -69,7 +69,7 @@ Status values: **Implemented**, **Deferred**, **Diverged**, **Not-applicable**.
 | 12.7 | Extended event kinds, two events for cross-project moves, retention precedence and oldest-first trim | Implemented | `from_project`/`to_project` fields |
 | 12.8 | Exhaustive six-tool MCP surface; update_task mutation/comment rules; ledger baseline pinned 2026-12-25 | Implemented | This ledger seeded from that baseline |
 | 12.9 | Root-path serving; hosts allow-list inert; `mcp_http=false` disables `/mcp` with 404; no stdio MCP mode | Diverged | Path-prefix/hosts and stdio are divergences; `mcp_http` toggle works |
-| 12.10 | CI publishes linux/darwin arm64/amd64 binaries; container runs server, binaries act as HTTP clients; single-file export | Implemented | Image build/run pending first CI tag or Pi deploy (no Docker on authoring host) |
+| 12.10 | CI publishes linux/darwin arm64/amd64 binaries; container runs server, binaries act as HTTP clients; single-file export | Implemented | Image build/run pending first CI tag or Pi deploy (no Docker on authoring host); export includes hidden-column tasks via explicit export read (Implemented-after-fix, Task 9) |
 
 ## Delivery and security (§6–§8)
 

@@ -112,6 +112,7 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/board", s.handleBoard)
 
+	s.mux.HandleFunc("GET /api/tasks", s.handleExportTasks)
 	s.mux.HandleFunc("POST /api/tasks", s.handleCreateTask)
 	s.mux.HandleFunc("GET /api/tasks/{ref}", s.handleGetTask)
 	s.mux.HandleFunc("PATCH /api/tasks/{ref}", s.handlePatchTask)
@@ -250,6 +251,27 @@ func (s *Server) handleBoard(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---- Tasks ----
+
+// handleExportTasks serves the explicit export/backup read: every task in all
+// statuses, including columns hidden by board toggles. Board and MCP list
+// keep their §12.2 hidden-column exclusion rules.
+func (s *Server) handleExportTasks(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if q.Get("all") != "true" {
+		writeError(w, http.StatusBadRequest,
+			"service: validation failed: all=true is required on GET /api/tasks (use /api/board for board views)")
+		return
+	}
+	tasks, err := s.svc.ExportTasks(r.Context(), strings.TrimSpace(q.Get("project")))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if tasks == nil {
+		tasks = []service.TaskOut{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
+}
 
 func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	var in service.CreateInput

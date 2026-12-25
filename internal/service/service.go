@@ -777,6 +777,79 @@ func taskOutView(out TaskOut, views []store.TaskView) (store.TaskView, bool) {
 	return store.TaskView{}, false
 }
 
+// ExportTasks returns every task regardless of column toggles (backlog/closed
+// included even when hidden), ordered by project sidebar position, column
+// enum order, then position/created_at/id. It backs the explicit export/backup
+// script read (GET /api/tasks?all=true) with direct-fetch visibility parity
+// (TaskOut still omits hidden properties); board and list_tasks keep their
+// §12.2 hidden-column exclusion semantics.
+func (s *Service) ExportTasks(ctx context.Context, project string) ([]TaskOut, error) {
+	projectSlug := strings.TrimSpace(project)
+	out := []TaskOut{}
+	err := s.store.WithTx(ctx, func(tx *sql.Tx) error {
+		settings, err := s.store.GetSettingsTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		views, err := s.store.ListTaskViewsTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		projects, err := s.store.ListProjectsTx(ctx, tx, true)
+		if err != nil {
+			return err
+		}
+		projectPos := make(map[string]int, len(projects))
+		for i, p := range projects {
+			projectPos[p.Slug] = i
+		}
+		statusOrder := make(map[store.TaskStatus]int, len(store.ColumnOrder))
+		for i, st := range store.ColumnOrder {
+			statusOrder[st] = i
+		}
+		type exportItem struct {
+			view store.TaskView
+			out  TaskOut
+		}
+		items := make([]exportItem, 0, len(views))
+		for _, v := range views {
+			if projectSlug != "" && !strings.EqualFold(viewSlug(v), projectSlug) {
+				continue
+			}
+			items = append(items, exportItem{view: v, out: Project(v, nil, settings)})
+		}
+		sort.SliceStable(items, func(i, j int) bool {
+			a, b := items[i], items[j]
+			pa, pb := projectPos[a.out.Project], projectPos[b.out.Project]
+			if pa != pb {
+				return pa < pb
+			}
+			sa, sb := statusOrder[a.out.Status], statusOrder[b.out.Status]
+			if sa != sb {
+				return sa < sb
+			}
+			if a.view.Position != b.view.Position {
+				return a.view.Position < b.view.Position
+			}
+			if !a.view.CreatedAt.Equal(b.view.CreatedAt) {
+				return a.view.CreatedAt.Before(b.view.CreatedAt)
+			}
+			return a.view.ID < b.view.ID
+		})
+		for _, item := range items {
+			out = append(out, item.out)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = []TaskOut{}
+	}
+	return out, nil
+}
+
 // Board returns enabled columns in board order. Hidden columns are absent.
 // Done/closed columns are capped to the newest 50 unless doneAll is true.
 func (s *Service) Board(ctx context.Context, project, query string, doneAll ...bool) (map[store.TaskStatus][]TaskOut, error) {
