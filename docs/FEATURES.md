@@ -1,10 +1,9 @@
-#  Feature Ledger
+# TsugiBoard Feature Ledger
 
-Baseline snapshot:  public README/releases/docs observed **2026-12-25**.
+Baseline snapshot: project behaviour specification observed **2026-12-25**.
 This ledger was seeded from the design spec
-(`docs/superpowers/specs/2026-12-25-tsugi-board-design.md`, §5 and §12) — no
- source code was read or copied. Future  behaviour changes
-enter only through the weekly review process (§9) and a reviewed PR; nothing
+(`docs/superpowers/specs/2026-12-25-tsugi-board-design.md`, §5 and §12).
+Future behaviour changes enter only through the reviewed PR process; nothing
 auto-merges.
 
 Status values: **Implemented**, **Deferred**, **Diverged**, **Not-applicable**.
@@ -54,7 +53,7 @@ Status values: **Implemented**, **Deferred**, **Diverged**, **Not-applicable**.
 | 5.8 | Server config via file/env/flags with defaults port 4242, listen, data_dir, mcp_http, retention, image cap, hosts | Implemented | Env wins over file; explicit flags override both |
 | 5.8 | Board settings persisted server-side and shared by all clients | Implemented | Columns, priority, hidden properties, theme, language, retention |
 | 5.8 | Path-prefix serving and `hosts` allow-list | Diverged | Inert parity settings per §12.9; v1 serves root path only, unknown hosts not rejected |
-| 5.8 | Per-machine-only settings from  beyond bind config | Not-applicable | Server topology has no per-machine editor/listen preferences |
+| 5.8 | Per-machine-only settings beyond bind config | Not-applicable | Server topology has no per-machine editor/listen preferences |
 
 ## Normative decisions (§12)
 

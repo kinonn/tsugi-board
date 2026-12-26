@@ -5,24 +5,17 @@
 - **Target repo:** `~/projects/tsugi-board`
 - **Display name:** TsugiBoard
 - **CLI / API namespace:** `tsugi` (binary `tsugi`, env `TSUGI_SERVER_URL`)
-- ** reference:** external project (observed behaviour only)
 
 ## 1. Intent and why
 
-the external project is a single-binary kanban board built for one user-machine: a human in the
-browser and coding agents over MCP working on the same tasks. Multi-computer
-use is handled client-side (share/join/sync between local instances).
+We want an always-on kanban server on a Raspberry Pi that every browser and
+every agent connects to, deployed as a container: one copy of the board, one
+backup, humans in the browser and coding agents over MCP working on the same
+tasks.
 
-We want the opposite topology: **one always-on server on a Raspberry Pi** that
-every browser and every agent connects to, deployed as a container. Single
-copy of the board, single backup, no per-machine sync.
-
-The  project is . This is a **reimplementation from
-documented behaviour**: the functional spec below was derived exclusively
-from the project's public user-facing documentation (README, screenshots,
-published MCP/REST behaviour descriptions). No  source code was
-read for this spec, and none may be copied into this repo. Behavioural
-compatibility is the goal; code must be original.
+This is an original **reimplementation**: the functional specification below
+defines the required behaviour. Behavioural compatibility for external
+clients is the goal; code must be original.
 
 ## 2. Goals, non-goals, anti-goals
 
@@ -30,35 +23,32 @@ compatibility is the goal; code must be original.
 
 - Server-first kanban: projects, board columns, tasks, comments, images,
   for humans (web UI) and agents (MCP + REST) on the same data.
-- Functional parity with the project's documented behaviour (see §5), minus the
+- Functional parity with the documented behaviour set (see §5), minus the
   explicitly excluded local-instance features (§3).
 - Runs as one Docker container on an ARM64 Raspberry Pi using tens of MB of
   RAM; one persistent data volume; zero external services.
 - Agent-readable documentation shipped in the repo (`AGENTS.md`,
   `docs/agent-guide.md`, OpenAPI under `/api-docs`, MCP tool descriptions)
   so an agent can use the board without reading our source.
-- A mechanism that keeps this implementation tracking  feature
-  changes (§9).
+- A mechanism that keeps this implementation's behaviour set current (§9).
 
 ### Non-goals
 
 - No general-purpose project-management suite (no sprints, epics, time
   tracking, Gantt, reporting).
 - No multi-tenancy, workspaces, or per-user permissions.
-- No migration/importer from the project's SQLite schema in v1 (backlog; a
-  JSON/Markdown export exists , import is a later addition).
+- No migration/importer from external SQLite schemas in v1 (backlog; a
+  JSON/Markdown export exists, import is a later addition).
 - No public-internet deployment story: LAN/Tailscale trust model only (§6).
 
 ### Anti-goals (failure even if it "works")
 
-- Copying  code, assets, or text beyond short factual labels
-  (column names, tool names) — the  contamination this project exists
-  to avoid.
-- Forking  or vendoring its binary — same contamination, worse
-  operationally.
+- Copying external code, assets, or text beyond short factual labels
+  (column names, tool names).
+- Vendoring external binaries.
 - A second database server (Postgres etc.) — violates the one-container,
   one-volume operational simplicity that is the point of the Pi deployment.
-- Silent auto-applying  changes — tracking produces proposals, a
+- Silent auto-applying external changes — tracking produces proposals, a
   human (or a reviewed PR) applies them.
 
 ## 3. Locked decisions (from grill, 2026-12-25)
@@ -67,8 +57,8 @@ compatibility is the goal; code must be original.
 |---|---|
 | Auth / exposure | LAN/Tailscale only, **no login**. Server binds as configured; docs state plainly: anyone who can reach the port can use the board and the MCP endpoint. |
 | Container runtime | Docker + Compose. Deliverable includes `Dockerfile` (multi-stage, Go build → scratch/distroless-style runtime) and `compose.yaml`. Docker is installed on the Pi at deploy time, not required to develop. |
-| Scope | **Full functional parity** with  documented behaviour, except the three local-instance features below. |
-|  tracking | Weekly cron: diff  README + releases → feature ledger + draft PR(s) on this repo. Never auto-merge. |
+| Scope | **Full functional parity** with the documented behaviour set, except the three local-instance features below. |
+| Behaviour tracking | Twice-weekly cron: diff external README + releases → feature ledger + draft PR(s) on this repo. Never auto-merge. |
 | Licence / location | **MIT**, `~/projects/tsugi-board`. |
 
 ### Explicitly out of scope (topology makes them obsolete)
@@ -76,15 +66,14 @@ compatibility is the goal; code must be original.
 - `share` / `join` — with one central server there is nothing to join.
 - `sync` (git-backed board replication between machines) — replaced by the
   container volume; backup/export covers the requirement.
-- Self-update of a local binary ( `the external project update`) — container image updates
-  replace it.
+- Self-update of a local binary — container image updates replace it.
 - `file://` editor-opening integration — a server has no local editor to
   open files in. `file://` links in descriptions remain plain text links.
 - PWA install prompt / offline mode and OS push notifications via Web Push —
-  deferred; settings toggles exist in , server v1 omits them
+  deferred; settings toggles exist in the behaviour set, server v1 omits them
   (documented divergence, tracked in §9 ledger as Deferred).
 
-Everything else documented  is in scope.
+Everything else documented is in scope.
 
 ## 4. Approaches considered
 
@@ -106,7 +95,7 @@ footprint, npm supply-chain surface.
 
 ## 5. Functional specification
 
-Derived from  README behaviour (observed, not copied). Column/status
+Derived from documented behaviour (observed, not copied). Column/status
 names, tool names, and filter qualifiers are short factual labels required
 for behavioural compatibility and are not code.
 
@@ -160,7 +149,7 @@ Browser board at `/`:
   priority).
 - Human-only filter toggle; filter box (`f`) and global search (`/` or
   ⌘K) across all projects; keyboard shortcuts `n` new, `f` filter, `Tab`
-  to description, `⌘↵` save+close, `Esc` behaviour per  (keep
+  to description, `⌘↵` save+close, `Esc` behaviour (keep
   typed description/tags, cancel other fields).
 - Settings board page: toggles for Backlog column, Closed column,
   Priority feature, Notifications (deferred §3), Theme (system/light/dark),
@@ -202,7 +191,7 @@ JSON; all state-changing calls write an event in the same transaction.
 
 ### 5.5 MCP server (`/mcp`, Streamable HTTP)
 
-Tools (names/shapes behaviourally compatible with ):
+Tools (names/shapes defined by this spec):
 
 - `list_projects` — excludes archived projects with no open tasks.
 - `list_tasks` / `get_task` — honest filtering (§5.6); closed/done excluded
@@ -222,8 +211,8 @@ Tools (names/shapes behaviourally compatible with ):
 - Project resolution: agents may pass an explicit project; a matching
   convenience is resolving from the caller's git remote — **server-side
   this is best-effort/no-op** (the server cannot see the caller's repo);
-  agents pass `project` explicitly. Documented divergence from the project's
-  local resolution.
+  agents pass `project` explicitly. Documented divergence from local
+  resolution.
 
 ### 5.6 Filter grammar (shared by UI filter, search, `list_tasks`, `next_task`)
 
@@ -256,7 +245,7 @@ Server config (file or env, env wins): `port` (4242), `listen` bind address,
 prefix; such hosts cannot change sharing — n/a here, kept for parity of
 the setting only). Board settings (persisted server-side, shared by all
 clients): columns toggles, priority toggle, property visibility, theme,
-language, retention. Per-machine-only settings from  (editor,
+language, retention. Per-machine-only settings (editor,
 listen) do not exist server-side beyond bind config.
 
 ## 6. Security model
@@ -306,22 +295,22 @@ the volume. No other state.
 - CI (GitHub Actions): `go vet` + `go test ./...` + container build for
   arm64/amd64 on tag.
 - Tests: store-level (transactions, events, numbering), filter grammar
-  (-documented examples as cases), service rules (next_task
+  (documented examples as cases), service rules (next_task
   skipping, atomic handoff rejection), MCP smoke (tools/list + a
   create→next→handoff round-trip), HTTP API tests via httptest.
 
-## 9.  tracking (locked: weekly cron → ledger + draft PR)
+## 9. Behaviour tracking (locked: twice-weekly cron → ledger + draft PR)
 
-- Job (Hermes cron, weekly): fetch  README + releases feed;
+- Job (Hermes cron, twice weekly): fetch external README + releases feed;
   diff against `docs/FEATURES.md` ledger entries (feature, first-seen
-   version/date, our status: Implemented / Deferred / Not-applicable
+  version/date, our status: Implemented / Deferred / Not-applicable
   / Diverged, spec section ref).
-- New/changed  behaviour → ledger rows + a **draft PR** on this
+- New/changed behaviour → ledger rows + a **draft PR** on this
   repo containing a spec amendment proposal (behaviour description only,
-  from docs — never  code diffs). Human reviews and merges; the
+  from docs — never external code diffs). Human reviews and merges; the
   implementation plan is then regenerated for that feature.
 - The cron never merges, never touches `main` directly, and never reads
-   source beyond README/releases/docs pages.
+  external source beyond README/releases/docs pages.
 
 ## 10. Open points left to the builder (minor, settled in plan)
 
@@ -345,10 +334,10 @@ the volume. No other state.
    refused updates (empty/oversize comment) save nothing.
 4. `GET /api/events` long-poll delivers `task.moved` within ~1 s of a UI
    drag; cursor reset path exercised.
-5. Repo contains no  code; sources used are recorded in the spec
+5. Repo contains no external code; sources used are recorded in the spec
    (README/docs only).
 6. `docs/agent-guide.md` + OpenAPI let a fresh agent operate the board
-   without reading source; weekly  cron job exists and reports
+   without reading source; twice-weekly cron job exists and reports
    to the home channel.
 
 ## 12. Normative decisions (builder check, 2026-12-25)
@@ -471,9 +460,9 @@ them as requirements, not options.
   comment saved atomically in the same call. Comment-only updates
   (no other field) are allowed. At least one mutation or a comment is
   required; an empty call is an error.
-- Parity baseline is pinned:  README/releases as fetched
+- Parity baseline is pinned: README/releases as fetched
   **2026-12-25**. The initial `docs/FEATURES.md` ledger is seeded from
-  that snapshot; later  changes enter only via §9.
+  that snapshot; later changes enter only via §9.
 
 ### 12.9 Hosting and config scope
 

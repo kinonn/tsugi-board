@@ -138,6 +138,6 @@ PR checklist:
   handoff/escalation, filters, events, visibility/toggles, CLI.
 - [`docs/api.md`](docs/api.md) — REST pointer; authoritative OpenAPI in
   [`docs/openapi.yaml`](docs/openapi.yaml), served live at `/api-docs`.
-- [`docs/FEATURES.md`](docs/FEATURES.md) — feature parity ledger seeded from
+- [`docs/FEATURES.md`](docs/FEATURES.md) — feature ledger seeded from
   the 2026-12-25 baseline (Implemented / Deferred / Diverged / Not-applicable).
 - Licence: [MIT](LICENSE).

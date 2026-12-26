@@ -18,5 +18,5 @@ live endpoint always matches the repository copy.
   `mcp_http` is enabled).
 
 Agent-oriented workflow guidance, handoff conventions, filter examples, and
-event consumption are in [`agent-guide.md`](agent-guide.md). The 
-parity ledger is [`FEATURES.md`](FEATURES.md).
+event consumption are in [`agent-guide.md`](agent-guide.md). The feature
+ledger is [`FEATURES.md`](FEATURES.md).

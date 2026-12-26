@@ -172,7 +172,7 @@ const I18N = {
     whatsNew3: 'Settings for columns, priority, property visibility, theme, language, and event retention — shared by every client.',
     whatsNew4: 'Agent surface: six MCP tools over the same service rules as REST. Anything hidden in settings is withheld from agents too.',
     aboutSection: 'About',
-    aboutBody: 'TsugiBoard is a server-first kanban board for humans in a browser and coding agents over MCP. This build is original code; no  source or assets are used.',
+    aboutBody: 'TsugiBoard is a server-first kanban board for humans in a browser and coding agents over MCP. This build is original code.',
     aboutTrust: 'There is no login. Anyone who can reach this port can read and write the board, including agents over MCP. Deploy only on a trusted LAN or Tailscale tailnet.',
     aboutDocs: 'REST API docs (OpenAPI)',
     aboutMCP: 'MCP endpoint',

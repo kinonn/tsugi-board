@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build TsugiBoard — a server-first kanban for humans (web UI) and agents (MCP + REST) — as one Go binary in a Docker container on Raspberry Pi, with full documented parity to the behaviour baseline (2026-12-25 baseline) minus share/join/sync/self-update/editor/PWA/push.
+**Goal:** Build TsugiBoard — a server-first kanban for humans (web UI) and agents (MCP + REST) — as one Go binary in a Docker container on Raspberry Pi, with full documented parity to the behaviour baseline (2026-12-25) minus share/join/sync/self-update/editor/PWA/push.
 
 **Architecture:** One Go module, one binary (`tsugi`). Embedded frontend (`go:embed`), REST at `/api/*`, MCP Streamable HTTP at `/mcp`, SQLite (WAL) + `images/` on one data volume. Shared service layer used identically by HTTP and MCP. Vanilla-JS frontend, no build step.
 
@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Behaviour/spec only from `docs/superpowers/specs/2026-12-25-tsugi-board-design.md`. Do not clone or read `external project` source.
+- Behaviour/spec only from `docs/superpowers/specs/2026-12-25-tsugi-board-design.md`. Do not clone or read external implementations.
 - Licence MIT. Repo `~/projects/tsugi-board`. Display name **TsugiBoard**; binary/CLI `tsugi`; env `TSUGI_SERVER_URL`; `cmd/tsugi`.
 - No login. LAN/Tailscale trust only. Docs + UI footer state: anyone reaching the port can read/write everything.
 - Default port 4242, bind `0.0.0.0` in container. `/healthz` for healthchecks (200 `ok`).
@@ -110,7 +110,7 @@ All store/service tests use a temp-file SQLite DB (real code path, no mocks of t
 
 **Files:**
 - Create: `internal/filter/filter.go`
-- Test: `internal/filter/filter_test.go` (table-driven, -documented examples verbatim from spec §5.6/§12.6)
+- Test: `internal/filter/filter_test.go` (table-driven, documented examples verbatim from spec §5.6/§12.6)
 
 **Interfaces:**
 - Consumes: `store.TaskView`, `store.Comment` bodies.
@@ -262,7 +262,7 @@ All store/service tests use a temp-file SQLite DB (real code path, no mocks of t
 - [ ] **Step 1: Write failing check** — local: `docker compose config` fails without files (record), Go doc-test if chosen fails.
 - [ ] **Step 2: Implement** all files above.
 - [ ] **Step 3: Verify** — `go test ./... && go vet ./...` PASS; `docker compose build && docker compose up -d && curl localhost:4242/healthz` (or `podman` fallback; if neither available on host, CI run is the evidence — state which in PR). Container data-survives-recreate check: create task, `docker compose down/up`, task still listed.
-- [ ] **Step 4: Commit** — `feat(deploy): Dockerfile, compose, CI, agent docs,  ledger`
+- [ ] **Step 4: Commit** — `feat(deploy): Dockerfile, compose, CI, agent docs, feature ledger`
 
 ### Task 9: End-to-end acceptance pass (spec §11)
 
@@ -281,7 +281,7 @@ All store/service tests use a temp-file SQLite DB (real code path, no mocks of t
 
 ## Post-plan setup (not code tasks)
 
-- Weekly  cron (Hermes): diff  README/releases vs `docs/FEATURES.md`, open ledger-update **draft PR** on this repo, report to home channel. Never auto-merge, never read  source. Create after Task 8 (repo must exist on GitHub first decision: remote name/owner is user's call — plan assumes `tsugi-board` repo created under user's GitHub account before Task 8 CI/deploy steps that need it).
+- Twice-weekly behaviour cron (Hermes): diff external README/releases vs `docs/FEATURES.md`, open ledger-update **draft PR** on this repo, report to home channel. Never auto-merge, never read external source. Create after Task 8 (repo must exist on GitHub first decision: remote name/owner is user's call — plan assumes `tsugi-board` repo created under user's GitHub account before Task 8 CI/deploy steps that need it).
 - First Pi deploy: install Docker on Pi, `docker compose up -d`, verify healthz + board from LAN/Tailscale, point agents' MCP configs at `/mcp`.
 
 ## Self-Review
