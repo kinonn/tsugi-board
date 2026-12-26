@@ -38,9 +38,9 @@ default host binding with your LAN or Tailscale address, for example
 
 Stop without deleting data: `docker compose down`. The named volume
 `tsugi-board-data` is mounted at `/data` and holds the SQLite database and
-`images/`. The container runs as the distroless `nonroot` user (uid/gid 65534);
+`images/`. The container runs as the distroless `nonroot` user (uid/gid 65532);
 the named volume is initialised with that ownership, but a host bind mount
-needs `chown -R 65534:65534 <dir>` first.
+needs `chown -R 65532:65532 <dir>` first.
 
 ### Connect agents
 

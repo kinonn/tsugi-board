@@ -30,7 +30,7 @@ RUN mkdir -p /out/data \
  && CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
     go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
     -o /out/tsugi ./cmd/tsugi \
- && chown 65534:65534 /out/data
+ && chown 65532:65532 /out/data
 
 FROM gcr.io/distroless/static-debian12:nonroot
 
@@ -44,11 +44,11 @@ ENV TSUGI_LISTEN=0.0.0.0 \
     TSUGI_PORT=4242 \
     TSUGI_DATA_DIR=/data
 
-# /data is pre-created owned by the nonroot user (uid/gid 65534) so a fresh
+# /data is pre-created owned by the nonroot user (uid/gid 65532) so a fresh
 # named volume seeded from the image is writable; bind mounts need an explicit
-# chown 65534:65534 on the host.
-COPY --from=build --chown=65534:65534 /out/tsugi /tsugi
-COPY --from=build --chown=65534:65534 /out/data /data
+# chown 65532:65532 on the host.
+COPY --from=build --chown=65532:65532 /out/tsugi /tsugi
+COPY --from=build --chown=65532:65532 /out/data /data
 
 USER nonroot:nonroot
 EXPOSE 4242
