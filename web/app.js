@@ -13,6 +13,8 @@ const COLUMNS = [
   { status: 'closed', key: 'columnClosed' },
 ];
 
+const QUICK_ADD_STATUSES = new Set(['backlog', 'todo']);
+
 const HIDDEN_PROPS = ['description', 'tags', 'url', 'comments', 'images'];
 
 const DEFAULT_SETTINGS = {
@@ -1209,7 +1211,8 @@ function taskCardHTML(task, refMap) {
 }
 
 function renderColumnHTML(col, tasks, refMap) {
-  const quick = state.quickAdd && state.quickAdd.status === col.status;
+  const canAdd = QUICK_ADD_STATUSES.has(col.status);
+  const quick = canAdd && state.quickAdd && state.quickAdd.status === col.status;
   const quickHTML = quick ? `<form class="quick-add" data-status="${escapeAttr(col.status)}" autocomplete="off">
       <input class="quick-add-input" type="text" placeholder="${escapeAttr(t('taskTitlePlaceholder'))}" value="${escapeAttr(state.quickAdd.title || '')}" autocomplete="off">
       <div class="quick-add-actions">
@@ -1217,13 +1220,16 @@ function renderColumnHTML(col, tasks, refMap) {
         <button type="button" class="btn btn-small quick-add-cancel">${escapeHTML(t('cancel'))}</button>
       </div>
     </form>` : '';
+  const addBtn = canAdd
+    ? `<button type="button" class="column-add" data-status="${escapeAttr(col.status)}" title="${escapeAttr(t('newTaskIn', { column: t(col.key) }))}">+</button>`
+    : '';
   return `<section class="column" data-status="${escapeAttr(col.status)}">
     <header class="column-header">
       <div class="column-title-wrap">
         <span class="column-title">${escapeHTML(t(col.key))}</span>
         <span class="column-count">${tasks.length}</span>
       </div>
-      <button type="button" class="column-add" data-status="${escapeAttr(col.status)}" title="${escapeAttr(t('newTaskIn', { column: t(col.key) }))}">+</button>
+      ${addBtn}
     </header>
     <div class="column-cards" data-status="${escapeAttr(col.status)}">
       ${quickHTML}
@@ -1294,7 +1300,8 @@ function openQuickAdd(status) {
     return;
   }
   if (state.view !== 'board') setView('board');
-  state.quickAdd = { status: status || 'todo', title: '' };
+  const target = QUICK_ADD_STATUSES.has(status) ? status : 'todo';
+  state.quickAdd = { status: target, title: '' };
   state.focusQuickAdd = true;
   renderBoard();
   const input = document.querySelector('#board .quick-add-input');

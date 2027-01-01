@@ -22,7 +22,7 @@ Status values: **Implemented**, **Deferred**, **Diverged**, **Not-applicable**.
 | 5.2 | Backlog/Closed toggles hide tasks in place; direct task fetch still works | Implemented | §12.2; stored status/priority preserved byte-for-byte |
 | 5.2 | Done/closed do not block dependents; `next_task` skips them; open-count excludes them | Implemented | Closed counts as finished only when enabled |
 | 5.3 | Browser board with drag-and-drop between/within columns and persisted positions | Implemented | Web UI at `/` |
-| 5.3 | Multi-select and group move/tag/delete; per-column add button | Implemented | Web UI |
+| 5.3 | Multi-select and group move/tag/delete; per-column add button | Implemented | Web UI; column `+` limited to Backlog/To do, explicit `status` remains available via REST/MCP |
 | 5.3 | Task panel: fields, waits-on picker, comments, images, move-to-project, resizable/expandable | Implemented | Web UI |
 | 5.3 | Sidebar projects with drag reorder, archive/restore, archived group, settings/about | Implemented | Shared server state |
 | 5.3 | List view with sorting and grouping by status/priority | Implemented | Web UI |
