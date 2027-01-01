@@ -56,6 +56,35 @@ go build -o tsugi ./cmd/tsugi
 docker compose exec tsugi-board /tsugi mcp --server http://192.168.1.50:4242
 ```
 
+For **OpenCode**, add a remote MCP server in `~/.config/opencode/opencode.jsonc`
+with OAuth disabled (TsugiBoard has no auth):
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "tsugi": {
+        "type": "remote",
+        "url": "http://192.168.1.50:4242/mcp",
+        "oauth": false
+      }
+    }
+  }
+}
+```
+
+To let agents resolve the right board project automatically, add this to
+`~/.config/opencode/AGENTS.md` (the convention is slug = repository name):
+
+```md
+# TsugiBoard
+
+- The TsugiBoard project slug matches the current GitHub repository name: the repo URL basename without `.git` (e.g. `coffee-timer.git` -> `coffee-timer`).
+- When asked about tasks, use the `tsugi` MCP tools with that project slug: `list_tasks` (e.g. filter `status:todo -is:human`) to inspect, `next_task` to claim the next eligible task.
+- Always claim the highest-priority eligible task first; `next_task` enforces P0 -> P3 (unset = P2), so prefer it over manually picking from `list_tasks`.
+```
+
 The server exposes exactly six MCP tools: `list_projects`, `list_tasks`,
 `get_task`, `next_task`, `add_task`, `update_task`. There is no stdio MCP
 mode. See [`docs/agent-guide.md`](docs/agent-guide.md) for tool-by-tool usage,
