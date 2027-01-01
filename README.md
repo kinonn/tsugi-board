@@ -74,8 +74,9 @@ with OAuth disabled (TsugiBoard has no auth):
 }
 ```
 
-To let agents resolve the right board project automatically, add this to
-`~/.config/opencode/AGENTS.md` (the convention is slug = repository name):
+To let agents resolve the right board project and follow the claim-to-PR
+workflow, add this to `~/.config/opencode/AGENTS.md` (the convention is
+slug = repository name):
 
 ```md
 # TsugiBoard
@@ -83,12 +84,21 @@ To let agents resolve the right board project automatically, add this to
 - The TsugiBoard project slug matches the current GitHub repository name: the repo URL basename without `.git` (e.g. `coffee-timer.git` -> `coffee-timer`).
 - When asked about tasks, use the `tsugi` MCP tools with that project slug: `list_tasks` (e.g. filter `status:todo -is:human`) to inspect, `next_task` to claim the next eligible task.
 - Always claim the highest-priority eligible task first; `next_task` enforces P0 -> P3 (unset = P2), so prefer it over manually picking from `list_tasks`.
+- Whenever you claim a task with `next_task`, proceed to work on it immediately: call `get_task`, do the work, then update the task's status with `update_task`. Do not claim a task and stop without updating it.
+- For coding tasks, always follow the SDLC: understand the task and relevant code, plan, implement with tests, verify, review, and deliver through a PR.
+- Create a new branch for every feature or fix; never commit directly to the default branch. Commit and push the work, then open a PR referencing the task ref (e.g. `api#12`) with a description of what was done and verified.
+- Complete a coding task by calling `update_task` with `status: "done"` and a comment containing the PR URL — only after the PR has been created. Never move a coding task to `done` before its PR exists.
+- Never modify tasks marked `human: true`; they are human-owned.
 ```
 
 The server exposes exactly six MCP tools: `list_projects`, `list_tasks`,
 `get_task`, `next_task`, `add_task`, `update_task`. There is no stdio MCP
-mode. See [`docs/agent-guide.md`](docs/agent-guide.md) for tool-by-tool usage,
-handoff comments, filters, events, and visibility rules.
+mode. The MCP server also sends handoff guidance to connected agents
+(Completed / Remaining / Verified / Next step, escalate via `status: "review"`
++ `escalated: true`, hand back via `status: "todo"`), so there is no need to
+duplicate it in `AGENTS.md`. See [`docs/agent-guide.md`](docs/agent-guide.md)
+for tool-by-tool usage, handoff comments, filters, events, and visibility
+rules.
 
 ### CLI
 
