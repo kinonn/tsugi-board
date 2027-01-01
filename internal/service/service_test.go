@@ -1104,3 +1104,71 @@ func TestExportTasksIncludesHiddenColumns(t *testing.T) {
 		t.Errorf("ExportTasks unknown project = %#v err=%v, want empty non-nil slice", empty, err)
 	}
 }
+
+func TestStageHistoryAndDoingToDoneDuration(t *testing.T) {
+	svc, _ := openService(t)
+	ctx := context.Background()
+	mustProject(t, svc, "Timed")
+	task := mustCreate(t, svc, service.CreateInput{Project: "timed", Title: "Track me"}, "human")
+
+	detail, err := svc.GetTaskDetail(ctx, service.TaskRef(task.Ref))
+	if err != nil {
+		t.Fatalf("GetTaskDetail: %v", err)
+	}
+	if len(detail.StageHistory) != 1 || detail.StageHistory[0].Status != store.StatusTodo {
+		t.Fatalf("initial stage_history = %+v, want one todo entry", detail.StageHistory)
+	}
+	if detail.Task.DoingStartedAt != nil || detail.Task.DoneAt != nil || detail.Task.DoingToDoneSeconds != nil {
+		t.Errorf("new task timing = %+v, want nil timing", detail.Task)
+	}
+
+	move := func(status store.TaskStatus) service.TaskOut {
+		t.Helper()
+		out, err := svc.UpdateTask(ctx, service.TaskRef(task.Ref), service.Patch{Status: &status}, nil, "human")
+		if err != nil {
+			t.Fatalf("UpdateTask(%s): %v", status, err)
+		}
+		return out
+	}
+	doing := move(store.StatusDoing)
+	if doing.DoingStartedAt == nil || doing.DoneAt != nil || doing.DoingToDoneSeconds != nil {
+		t.Errorf("doing timing = %+v, want DoingStartedAt only", doing)
+	}
+	done := move(store.StatusDone)
+	if done.DoingStartedAt == nil || done.DoneAt == nil || done.DoingToDoneSeconds == nil {
+		t.Errorf("done timing missing: %+v", done)
+	} else if *done.DoingToDoneSeconds < 0 {
+		t.Errorf("doing_to_done_seconds = %d, want >= 0", *done.DoingToDoneSeconds)
+	}
+
+	detail, err = svc.GetTaskDetail(ctx, service.TaskRef(task.Ref))
+	if err != nil {
+		t.Fatalf("GetTaskDetail after done: %v", err)
+	}
+	want := []store.TaskStatus{store.StatusTodo, store.StatusDoing, store.StatusDone}
+	if len(detail.StageHistory) != len(want) {
+		t.Fatalf("stage_history len = %d, want %d: %+v", len(detail.StageHistory), len(want), detail.StageHistory)
+	}
+	for i, st := range want {
+		if detail.StageHistory[i].Status != st {
+			t.Errorf("stage_history[%d] = %s, want %s", i, detail.StageHistory[i].Status, st)
+		}
+	}
+
+	// next_task claims must also record the Doing entry.
+	mustCreate(t, svc, service.CreateInput{Project: "timed", Title: "Claim me"}, "human")
+	claimed, err := svc.NextTask(ctx, "timed", "agent")
+	if err != nil || claimed == nil {
+		t.Fatalf("NextTask: task=%v err=%v", claimed, err)
+	}
+	if claimed.DoingStartedAt == nil {
+		t.Errorf("claimed task missing DoingStartedAt: %+v", claimed)
+	}
+	claimDetail, err := svc.GetTaskDetail(ctx, service.TaskRef(claimed.Ref))
+	if err != nil {
+		t.Fatalf("GetTaskDetail claimed: %v", err)
+	}
+	if len(claimDetail.StageHistory) != 2 || claimDetail.StageHistory[1].Status != store.StatusDoing {
+		t.Errorf("claimed stage_history = %+v, want todo, doing", claimDetail.StageHistory)
+	}
+}

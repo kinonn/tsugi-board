@@ -145,6 +145,49 @@ func attachWaitsQ(ctx context.Context, q queryer, tv *TaskView) error {
 	return nil
 }
 
+func loadStageHistoryQ(ctx context.Context, q queryer, taskID int64) ([]StageEntry, error) {
+	rows, err := q.QueryContext(ctx,
+		`SELECT status, entered_at FROM task_stage_history WHERE task_id = ? ORDER BY id ASC`,
+		taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []StageEntry{}
+	for rows.Next() {
+		var statusStr, atStr string
+		if err := rows.Scan(&statusStr, &atStr); err != nil {
+			return nil, err
+		}
+		at, err := parseDBTime(atStr)
+		if err != nil {
+			return nil, fmt.Errorf("store: parse stage entered_at: %w", err)
+		}
+		out = append(out, StageEntry{Status: TaskStatus(statusStr), EnteredAt: at})
+	}
+	return out, rows.Err()
+}
+
+func attachStageQ(ctx context.Context, q queryer, tv *TaskView) error {
+	history, err := loadStageHistoryQ(ctx, q, tv.ID)
+	if err != nil {
+		return err
+	}
+	tv.StageHistory = history
+	return nil
+}
+
+// AppendStageHistoryTx records that a task entered a status at the given time.
+func (s *Store) AppendStageHistoryTx(ctx context.Context, tx *sql.Tx, taskID int64, status TaskStatus, at time.Time) error {
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO task_stage_history(task_id, status, entered_at) VALUES(?, ?, ?)`,
+		taskID, string(status), dbTime(at))
+	return err
+}
+
 func (s *Store) CreateTask(ctx context.Context, t Task) (Task, error) {
 	var out Task
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
@@ -208,6 +251,9 @@ func (s *Store) CreateTaskTx(ctx context.Context, tx *sql.Tx, t Task) (Task, err
 		return Task{}, err
 	}
 	t.ID = id
+	if err := s.AppendStageHistoryTx(ctx, tx, t.ID, t.Status, t.CreatedAt); err != nil {
+		return Task{}, err
+	}
 	for _, dep := range t.WaitsOn {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT OR IGNORE INTO waits_on(task_id, waits_on_task_id) VALUES(?, ?)`,
@@ -291,6 +337,9 @@ func getTaskByIDQ(ctx context.Context, q queryer, id int64) (TaskView, error) {
 	if err := attachWaitsQ(ctx, q, &tv); err != nil {
 		return TaskView{}, err
 	}
+	if err := attachStageQ(ctx, q, &tv); err != nil {
+		return TaskView{}, err
+	}
 	return tv, nil
 }
 
@@ -314,6 +363,9 @@ func getTaskByRefQ(ctx context.Context, q queryer, slug string, number int) (Tas
 		return TaskView{}, err
 	}
 	if err := attachWaitsQ(ctx, q, &tv); err != nil {
+		return TaskView{}, err
+	}
+	if err := attachStageQ(ctx, q, &tv); err != nil {
 		return TaskView{}, err
 	}
 	return tv, nil
@@ -356,6 +408,9 @@ func listTaskViewsQ(ctx context.Context, q queryer, where string, args ...any) (
 	}
 	for i := range views {
 		if err := attachWaitsQ(ctx, q, &views[i]); err != nil {
+			return nil, err
+		}
+		if err := attachStageQ(ctx, q, &views[i]); err != nil {
 			return nil, err
 		}
 	}
@@ -457,6 +512,9 @@ func deleteTaskTx(ctx context.Context, tx *sql.Tx, id int64) error {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM images WHERE task_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM task_stage_history WHERE task_id = ?`, id); err != nil {
 		return err
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM tasks WHERE id = ?`, id)

@@ -45,25 +45,34 @@ type TaskRef string
 // TaskOut is the stable API/MCP task JSON shape. Optional fields are omitted
 // when unset, disabled (priority), or hidden by board settings (§12.2/§12.5).
 type TaskOut struct {
-	ID          int64            `json:"id"`
-	Project     string           `json:"project"`
-	Number      int              `json:"number"`
-	Ref         string           `json:"ref"`
-	Title       string           `json:"title"`
-	Description string           `json:"description,omitempty"`
-	Status      store.TaskStatus `json:"status"`
-	Tags        []string         `json:"tags,omitempty"`
-	URL         string           `json:"url,omitempty"`
-	Human       bool             `json:"human"`
-	Comments    int              `json:"comments,omitempty"`
-	Images      int              `json:"images,omitempty"`
-	Priority    *string          `json:"priority,omitempty"`
-	Escalated   bool             `json:"escalated,omitempty"`
-	TakenBy     string           `json:"taken_by,omitempty"`
-	WaitingOn   []string         `json:"waiting_on,omitempty"`
-	WaitsOn     []string         `json:"waits_on,omitempty"`
-	CreatedAt   time.Time        `json:"created_at"`
-	UpdatedAt   time.Time        `json:"updated_at"`
+	ID                 int64            `json:"id"`
+	Project            string           `json:"project"`
+	Number             int              `json:"number"`
+	Ref                string           `json:"ref"`
+	Title              string           `json:"title"`
+	Description        string           `json:"description,omitempty"`
+	Status             store.TaskStatus `json:"status"`
+	Tags               []string         `json:"tags,omitempty"`
+	URL                string           `json:"url,omitempty"`
+	Human              bool             `json:"human"`
+	Comments           int              `json:"comments,omitempty"`
+	Images             int              `json:"images,omitempty"`
+	Priority           *string          `json:"priority,omitempty"`
+	Escalated          bool             `json:"escalated,omitempty"`
+	TakenBy            string           `json:"taken_by,omitempty"`
+	WaitingOn          []string         `json:"waiting_on,omitempty"`
+	WaitsOn            []string         `json:"waits_on,omitempty"`
+	CreatedAt          time.Time        `json:"created_at"`
+	UpdatedAt          time.Time        `json:"updated_at"`
+	DoingStartedAt     *time.Time       `json:"doing_started_at,omitempty"`
+	DoneAt             *time.Time       `json:"done_at,omitempty"`
+	DoingToDoneSeconds *int64           `json:"doing_to_done_seconds,omitempty"`
+}
+
+// StageEntryOut is one recorded stage entry for a task.
+type StageEntryOut struct {
+	Status    store.TaskStatus `json:"status"`
+	EnteredAt time.Time        `json:"entered_at"`
 }
 
 // CommentOut is the API/MCP-facing comment shape.
@@ -140,6 +149,45 @@ func hiddenProperty(settings store.Settings, property string) bool {
 	return false
 }
 
+// stageTiming derives Doing-cycle timing from a task's stage history. A
+// completed Doing->Done duration uses the most recent Doing entry before the
+// task's Done entry; non-done tasks expose the start of their current Doing
+// cycle (if any) but no completed duration.
+func stageTiming(history []store.StageEntry, current store.TaskStatus) (doingStartedAt, doneAt *time.Time, doingToDoneSeconds *int64) {
+	lastDone := -1
+	for i, e := range history {
+		if e.Status == store.StatusDone {
+			lastDone = i
+		}
+	}
+	if current == store.StatusDone && lastDone >= 0 {
+		d := history[lastDone].EnteredAt
+		doneAt = &d
+		for j := lastDone - 1; j >= 0; j-- {
+			if history[j].Status != store.StatusDoing {
+				continue
+			}
+			s := history[j].EnteredAt
+			doingStartedAt = &s
+			secs := int64(d.Sub(s) / time.Second)
+			if secs < 0 {
+				secs = 0
+			}
+			doingToDoneSeconds = &secs
+			break
+		}
+		return
+	}
+	for j := len(history) - 1; j > lastDone; j-- {
+		if history[j].Status == store.StatusDoing {
+			s := history[j].EnteredAt
+			doingStartedAt = &s
+			break
+		}
+	}
+	return
+}
+
 // Project converts a task view into the stable TaskOut shape, omitting hidden
 // or disabled properties.
 func Project(t store.TaskView, comments []store.Comment, settings store.Settings) TaskOut {
@@ -157,6 +205,7 @@ func Project(t store.TaskView, comments []store.Comment, settings store.Settings
 		CreatedAt: t.CreatedAt,
 		UpdatedAt: t.UpdatedAt,
 	}
+	out.DoingStartedAt, out.DoneAt, out.DoingToDoneSeconds = stageTiming(t.StageHistory, t.Status)
 	if !hiddenProperty(settings, "description") {
 		out.Description = t.Description
 	}
@@ -535,14 +584,15 @@ func (s *Service) GetTask(ctx context.Context, ref TaskRef) (TaskOut, []CommentO
 	return out, comments, err
 }
 
-// TaskDetail is a task plus its comments thread, waits_on refs and reverse
-// "blocks" refs (tasks waiting on this one). Comments is nil when the comments
-// property is hidden.
+// TaskDetail is a task plus its comments thread, waits_on refs, reverse
+// "blocks" refs (tasks waiting on this one), and stage history. Comments is nil
+// when the comments property is hidden.
 type TaskDetail struct {
-	Task     TaskOut
-	Comments []CommentOut
-	WaitsOn  []string
-	Blocks   []string
+	Task         TaskOut
+	Comments     []CommentOut
+	WaitsOn      []string
+	Blocks       []string
+	StageHistory []StageEntryOut
 }
 
 // GetTaskDetail returns the task view payload used by GET /api/tasks/<ref>
@@ -559,11 +609,15 @@ func (s *Service) GetTaskDetail(ctx context.Context, ref TaskRef) (TaskDetail, e
 			return err
 		}
 		detail := TaskDetail{
-			WaitsOn: append([]string{}, tv.WaitsOnRefs...),
-			Blocks:  []string{},
+			WaitsOn:      append([]string{}, tv.WaitsOnRefs...),
+			Blocks:       []string{},
+			StageHistory: make([]StageEntryOut, 0, len(tv.StageHistory)),
 		}
 		if detail.WaitsOn == nil {
 			detail.WaitsOn = []string{}
+		}
+		for _, e := range tv.StageHistory {
+			detail.StageHistory = append(detail.StageHistory, StageEntryOut{Status: e.Status, EnteredAt: e.EnteredAt})
 		}
 		detail.Task = Project(tv, nil, settings)
 		if !hiddenProperty(settings, "comments") {
@@ -1022,6 +1076,9 @@ func (s *Service) NextTask(ctx context.Context, project string, caller string) (
 			if n == 0 {
 				continue
 			}
+			if err := s.store.AppendStageHistoryTx(ctx, tx, cand.ID, store.StatusDoing, now); err != nil {
+				return err
+			}
 			if _, err := s.store.AppendEventTx(ctx, tx, store.Event{
 				Kind:        store.EventTaskMoved,
 				TaskRef:     viewRef(cand),
@@ -1247,6 +1304,11 @@ func (s *Service) UpdateTask(ctx context.Context, ref TaskRef, patch Patch, comm
 		newTask.UpdatedAt = time.Now().UTC()
 		if err := s.store.UpdateTaskRowTx(ctx, tx, newTask); err != nil {
 			return err
+		}
+		if statusChanged {
+			if err := s.store.AppendStageHistoryTx(ctx, tx, newTask.ID, newTask.Status, newTask.UpdatedAt); err != nil {
+				return err
+			}
 		}
 		if projectChanged {
 			if _, err := tx.ExecContext(ctx,

@@ -131,6 +131,7 @@ const I18N = {
     sortPriority: 'Priority',
     sortTags: 'Tags',
     sortHuman: 'Human',
+    sortDuration: 'Duration',
     sortUpdated: 'Updated',
     noTasksList: 'No tasks to show.',
     yes: 'yes',
@@ -293,6 +294,7 @@ const I18N = {
     sortPriority: '优先级',
     sortTags: '标签',
     sortHuman: '人类',
+    sortDuration: '耗时',
     sortUpdated: '更新',
     noTasksList: '没有可显示的任务。',
     yes: '是',
@@ -546,6 +548,19 @@ function relativeTime(iso) {
   if (hours < 24) return t('hoursAgo', { n: hours });
   const days = Math.floor(hours / 24);
   return t('daysAgo', { n: days });
+}
+
+function formatDuration(seconds) {
+  const total = Number(seconds);
+  if (!Number.isFinite(total) || total < 0) return '—';
+  let s = Math.floor(total);
+  const d = Math.floor(s / 86400); s -= d * 86400;
+  const h = Math.floor(s / 3600); s -= h * 3600;
+  const m = Math.floor(s / 60); s -= m * 60;
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m`;
+  return `${s}s`;
 }
 
 function relTimeHTML(iso) {
@@ -1556,6 +1571,7 @@ function sortKeyValue(task, key) {
     case 'priority': return priorityRank(task.priority);
     case 'tags': return Array.isArray(task.tags) ? task.tags.join(',').toLowerCase() : '';
     case 'human': return task.human ? 1 : 0;
+    case 'duration': return task.doing_to_done_seconds == null ? -1 : (Number(task.doing_to_done_seconds) || 0);
     case 'updated': return Date.parse(task.updated_at || '') || 0;
     default: return '';
   }
@@ -1633,6 +1649,14 @@ function listRowHTML(task, cols, colStyle, refMap) {
         return `<div class="col-tags">${Array.isArray(task.tags) ? task.tags.map((tag) => `<span class="tag-chip">${escapeHTML(tag)}</span>`).join(' ') : ''}</div>`;
       case 'human':
         return `<div class="col-human">${task.human ? `<span class="badge badge-human">${escapeHTML(t('yes'))}</span>` : `<span class="muted">${escapeHTML(t('no'))}</span>`}</div>`;
+      case 'duration': {
+        if (task.doing_to_done_seconds == null) return `<div class="col-duration"><span class="muted">—</span></div>`;
+        const tip = [
+          task.doing_started_at ? `${t('columnDoing')}: ${absoluteTime(task.doing_started_at)}` : '',
+          task.done_at ? `${t('columnDone')}: ${absoluteTime(task.done_at)}` : '',
+        ].filter(Boolean).join(' → ');
+        return `<div class="col-duration"${tip ? ` title="${escapeAttr(tip)}"` : ''}>${escapeHTML(formatDuration(task.doing_to_done_seconds))}</div>`;
+      }
       case 'updated':
         return `<div class="col-updated">${relTimeHTML(task.updated_at)}</div>`;
       default:
@@ -1662,6 +1686,7 @@ function renderList() {
   if (state.settings.priority_enabled) cols.push({ key: 'priority', label: t('sortPriority'), width: '78px' });
   if (!isHidden('tags')) cols.push({ key: 'tags', label: t('sortTags'), width: 'minmax(100px, 1.2fr)' });
   cols.push({ key: 'human', label: t('sortHuman'), width: '66px' });
+  cols.push({ key: 'duration', label: t('sortDuration'), width: '92px' });
   cols.push({ key: 'updated', label: t('sortUpdated'), width: '96px' });
   const colStyle = cols.map((c) => c.width).join(' ');
   const header = `<div class="list-row list-header" style="--list-cols:${colStyle}">${cols.map((c) => `<button type="button" class="list-sort col-${c.key}" data-sort-key="${c.key}">${escapeHTML(c.label)}${state.listSort.key === c.key ? (state.listSort.dir > 0 ? ' ▲' : ' ▼') : ''}</button>`).join('')}</div>`;

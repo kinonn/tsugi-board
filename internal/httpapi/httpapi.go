@@ -287,10 +287,11 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 }
 
 type taskDetailOut struct {
-	Task     service.TaskOut       `json:"task"`
-	Comments *[]service.CommentOut `json:"comments,omitempty"`
-	WaitsOn  []string              `json:"waits_on"`
-	Blocks   []string              `json:"blocks"`
+	Task         service.TaskOut         `json:"task"`
+	Comments     *[]service.CommentOut   `json:"comments,omitempty"`
+	WaitsOn      []string                `json:"waits_on"`
+	Blocks       []string                `json:"blocks"`
+	StageHistory []service.StageEntryOut `json:"stage_history"`
 }
 
 func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
@@ -300,15 +301,19 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := taskDetailOut{
-		Task:    detail.Task,
-		WaitsOn: detail.WaitsOn,
-		Blocks:  detail.Blocks,
+		Task:         detail.Task,
+		WaitsOn:      detail.WaitsOn,
+		Blocks:       detail.Blocks,
+		StageHistory: detail.StageHistory,
 	}
 	if out.WaitsOn == nil {
 		out.WaitsOn = []string{}
 	}
 	if out.Blocks == nil {
 		out.Blocks = []string{}
+	}
+	if out.StageHistory == nil {
+		out.StageHistory = []service.StageEntryOut{}
 	}
 	if detail.Comments != nil {
 		comments := detail.Comments

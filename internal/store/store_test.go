@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"tsugi-board/internal/store"
 )
@@ -588,5 +589,43 @@ func TestEventsPersistenceFilterCursorAndRetention(t *testing.T) {
 	}
 	if len(trimmed) != 2 || trimmed[0].Seq != 4 || trimmed[1].Seq != 5 {
 		t.Errorf("trimmed = %+v, want seq 4,5", trimmed)
+	}
+}
+
+func TestStageHistoryStoredAndDeleted(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	p := mustProject(t, s, "Stages")
+	created, err := s.CreateTask(ctx, store.Task{ProjectID: p.ID, Title: "one", Status: store.StatusTodo})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	view, err := s.GetTaskByID(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("GetTaskByID: %v", err)
+	}
+	if len(view.StageHistory) != 1 || view.StageHistory[0].Status != store.StatusTodo ||
+		!view.StageHistory[0].EnteredAt.Equal(created.CreatedAt) {
+		t.Fatalf("StageHistory = %+v, want initial todo at %v", view.StageHistory, created.CreatedAt)
+	}
+	entered := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		return s.AppendStageHistoryTx(ctx, tx, created.ID, store.StatusDoing, entered)
+	}); err != nil {
+		t.Fatalf("AppendStageHistoryTx: %v", err)
+	}
+	view, err = s.GetTaskByID(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("GetTaskByID after append: %v", err)
+	}
+	if len(view.StageHistory) != 2 || view.StageHistory[1].Status != store.StatusDoing ||
+		!view.StageHistory[1].EnteredAt.Equal(entered) {
+		t.Errorf("StageHistory = %+v, want todo then doing at %v", view.StageHistory, entered)
+	}
+	if err := s.DeleteTask(ctx, created.ID); err != nil {
+		t.Fatalf("DeleteTask: %v", err)
+	}
+	if _, err := s.GetTaskByID(ctx, created.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("GetTaskByID after delete err = %v, want ErrNotFound", err)
 	}
 }

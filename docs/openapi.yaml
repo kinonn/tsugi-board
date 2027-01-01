@@ -698,10 +698,22 @@ components:
         updated_at:
           type: string
           format: date-time
+        doing_started_at:
+          type: string
+          format: date-time
+          description: When the task entered Doing in its current or most recent Doing->Done cycle.
+        done_at:
+          type: string
+          format: date-time
+          description: When the task entered Done (present only while status is done).
+        doing_to_done_seconds:
+          type: integer
+          format: int64
+          description: Seconds from the Doing entry to Done for tasks currently in done.
 
     TaskDetail:
       type: object
-      required: [task, waits_on, blocks]
+      required: [task, waits_on, blocks, stage_history]
       properties:
         task:
           $ref: "#/components/schemas/TaskOut"
@@ -720,6 +732,22 @@ components:
           description: Refs of tasks waiting on this task.
           items:
             type: string
+        stage_history:
+          type: array
+          description: Recorded stage entries in chronological order, including creation.
+          items:
+            $ref: "#/components/schemas/StageEntry"
+
+    StageEntry:
+      type: object
+      required: [status, entered_at]
+      properties:
+        status:
+          type: string
+          enum: [backlog, todo, doing, review, done, closed]
+        entered_at:
+          type: string
+          format: date-time
 
     CommentOut:
       type: object

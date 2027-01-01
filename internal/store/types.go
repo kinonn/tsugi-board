@@ -79,6 +79,12 @@ func (t Task) Ref() string {
 	return fmt.Sprintf("%s#%d", t.ProjectSlug, t.Number)
 }
 
+// StageEntry records when a task entered a status.
+type StageEntry struct {
+	Status    TaskStatus
+	EnteredAt time.Time
+}
+
 // TaskView is a task with its project slug and comment/image counts.
 type TaskView struct {
 	Task
@@ -86,6 +92,7 @@ type TaskView struct {
 	CommentCount int
 	ImageCount   int
 	WaitsOnRefs  []string
+	StageHistory []StageEntry
 }
 
 // Ref returns the public task reference using the view's project slug.
