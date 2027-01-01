@@ -26,6 +26,7 @@ Status values: **Implemented**, **Deferred**, **Diverged**, **Not-applicable**.
 | 5.3 | Task panel: fields, waits-on picker, comments, images, move-to-project, resizable/expandable | Implemented | Web UI |
 | 5.3 | Sidebar projects with drag reorder, archive/restore, archived group, settings/about | Implemented | Shared server state |
 | 5.3 | List view with sorting and grouping by status/priority | Implemented | Web UI |
+| 5.3 | Mobile-friendly layout: drawer sidebar, wrapping topbar, full-screen task panel, scrollable board/list | Implemented | Responsive CSS + sidebar drawer toggle |
 | 5.3 | Stage timing history (created + each status move) and list Duration column (Doing→Done) | Implemented | Durable `task_stage_history`; `TaskOut` adds `doing_started_at`, `done_at`, `doing_to_done_seconds`; `TaskDetail` adds `stage_history` |
 | 5.3 | Human-only filter toggle; filter/search box and keyboard shortcuts | Implemented | Per spec §5.3 |
 | 5.3 | Settings page: column/priority toggles, hidden properties, theme, EN/ZH language, retention, what's-new | Implemented | PWA/notification and editor settings excepted below |

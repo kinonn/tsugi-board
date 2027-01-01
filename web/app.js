@@ -1025,6 +1025,20 @@ async function selectProject(slug) {
   } else if (state.view === 'settings') {
     setView('board');
   }
+  closeSidebar();
+}
+
+function setSidebarOpen(open) {
+  const app = $('app');
+  const backdrop = $('sidebar-backdrop');
+  const toggle = $('sidebar-toggle');
+  if (app) app.classList.toggle('sidebar-open', open);
+  if (backdrop) backdrop.classList.toggle('hidden', !open);
+  if (toggle) toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+function closeSidebar() {
+  setSidebarOpen(false);
 }
 
 function hideProjectMenu() {
@@ -1678,17 +1692,18 @@ function renderList() {
   const visible = visibleBoardTasks();
   const refMap = buildTaskRefMap();
   const cols = [
-    { key: 'title', label: t('sortTitle'), width: 'minmax(190px, 2.4fr)' },
-    { key: 'ref', label: t('sortRef'), width: '96px' },
-    { key: 'project', label: t('sortProject'), width: '110px' },
-    { key: 'status', label: t('sortStatus'), width: '92px' },
+    { key: 'title', label: t('sortTitle'), width: 'minmax(190px, 2.4fr)', min: 190 },
+    { key: 'ref', label: t('sortRef'), width: '96px', min: 96 },
+    { key: 'project', label: t('sortProject'), width: '110px', min: 110 },
+    { key: 'status', label: t('sortStatus'), width: '92px', min: 92 },
   ];
-  if (state.settings.priority_enabled) cols.push({ key: 'priority', label: t('sortPriority'), width: '78px' });
-  if (!isHidden('tags')) cols.push({ key: 'tags', label: t('sortTags'), width: 'minmax(100px, 1.2fr)' });
-  cols.push({ key: 'human', label: t('sortHuman'), width: '66px' });
-  cols.push({ key: 'duration', label: t('sortDuration'), width: '92px' });
-  cols.push({ key: 'updated', label: t('sortUpdated'), width: '96px' });
+  if (state.settings.priority_enabled) cols.push({ key: 'priority', label: t('sortPriority'), width: '78px', min: 78 });
+  if (!isHidden('tags')) cols.push({ key: 'tags', label: t('sortTags'), width: 'minmax(100px, 1.2fr)', min: 100 });
+  cols.push({ key: 'human', label: t('sortHuman'), width: '66px', min: 66 });
+  cols.push({ key: 'duration', label: t('sortDuration'), width: '92px', min: 92 });
+  cols.push({ key: 'updated', label: t('sortUpdated'), width: '96px', min: 96 });
   const colStyle = cols.map((c) => c.width).join(' ');
+  const listMin = cols.reduce((sum, c) => sum + c.min, 0) + (cols.length - 1) * 8 + 20;
   const header = `<div class="list-row list-header" style="--list-cols:${colStyle}">${cols.map((c) => `<button type="button" class="list-sort col-${c.key}" data-sort-key="${c.key}">${escapeHTML(c.label)}${state.listSort.key === c.key ? (state.listSort.dir > 0 ? ' ▲' : ' ▼') : ''}</button>`).join('')}</div>`;
   const sorted = sortTasks(visible, state.listSort);
   const groups = groupTasks(sorted, state.listGroup);
@@ -1713,7 +1728,7 @@ function renderList() {
       <label>${escapeHTML(t('listGroupBy'))} <select id="list-group">${groupOptions}</select></label>
       <span class="muted">${escapeHTML(t('listCount', { n: visible.length }))}</span>
     </div>
-    <div class="list-table">${header}${tableHtml}</div>`;
+    <div class="list-table" style="--list-min:${listMin}px">${header}${tableHtml}</div>`;
 }
 
 /* ---- Task panel ---- */
@@ -2872,8 +2887,19 @@ function bindEvents() {
     brand.addEventListener('click', (e) => {
       e.preventDefault();
       if (state.view === 'settings') setView('board');
+      closeSidebar();
     });
   }
+
+  const sidebarToggle = $('sidebar-toggle');
+  if (sidebarToggle) {
+    sidebarToggle.addEventListener('click', () => {
+      const app = $('app');
+      setSidebarOpen(!(app && app.classList.contains('sidebar-open')));
+    });
+  }
+  const sidebarBackdrop = $('sidebar-backdrop');
+  if (sidebarBackdrop) sidebarBackdrop.addEventListener('click', closeSidebar);
 
   const newProjectBtn = $('new-project-btn');
   if (newProjectBtn) newProjectBtn.addEventListener('click', openNewProjectForm);
@@ -2900,6 +2926,7 @@ function bindEvents() {
         renderSidebar();
         await loadBoard();
         setView('board');
+        closeSidebar();
       } catch (err) {
         showToast(err.message, 'error');
       }
@@ -3005,11 +3032,20 @@ function bindEvents() {
   }
 
   const sidebarSettings = $('sidebar-settings');
-  if (sidebarSettings) sidebarSettings.addEventListener('click', () => openSettingsSection('', 'sidebar-settings'));
+  if (sidebarSettings) sidebarSettings.addEventListener('click', () => {
+    openSettingsSection('', 'sidebar-settings');
+    closeSidebar();
+  });
   const sidebarWhatsNew = $('sidebar-whats-new');
-  if (sidebarWhatsNew) sidebarWhatsNew.addEventListener('click', () => openSettingsSection('whats-new', 'sidebar-whats-new'));
+  if (sidebarWhatsNew) sidebarWhatsNew.addEventListener('click', () => {
+    openSettingsSection('whats-new', 'sidebar-whats-new');
+    closeSidebar();
+  });
   const sidebarAbout = $('sidebar-about');
-  if (sidebarAbout) sidebarAbout.addEventListener('click', () => openSettingsSection('about', 'sidebar-about'));
+  if (sidebarAbout) sidebarAbout.addEventListener('click', () => {
+    openSettingsSection('about', 'sidebar-about');
+    closeSidebar();
+  });
 
   const viewBoardBtn = $('view-board-btn');
   if (viewBoardBtn) viewBoardBtn.addEventListener('click', () => setView('board'));
@@ -3457,6 +3493,11 @@ function bindEvents() {
       }
       if (state.projectMenuOpen) {
         hideProjectMenu();
+        return;
+      }
+      const app = $('app');
+      if (app && app.classList.contains('sidebar-open')) {
+        closeSidebar();
         return;
       }
       if (state.panel.open) {

@@ -42,6 +42,8 @@ func TestWebAssetsServed(t *testing.T) {
 
 	markers := []string{
 		`id="sidebar"`,
+		`id="sidebar-toggle"`,
+		`id="sidebar-backdrop"`,
 		`id="topbar"`,
 		`id="board"`,
 		`id="list-view"`,
