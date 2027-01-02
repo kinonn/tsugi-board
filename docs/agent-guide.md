@@ -11,7 +11,7 @@ correctly, hand work off, and consume live events.
 ## 1. Connect over MCP
 
 - **Transport:** Streamable HTTP only. There is **no stdio MCP mode**.
-- **Endpoint:** `http://<server-host>:4242/mcp` (default port 4242).
+- **Endpoint:** `http://<host>:4242/mcp` (default port 4242).
 - **Tool count:** exactly six tools: `list_projects`, `list_tasks`,
   `get_task`, `next_task`, `add_task`, `update_task`. There are no MCP tools for
   comments, projects, images, or deletion; those are REST/UI operations (see
@@ -25,8 +25,8 @@ Print ready-made snippets from the `tsugi` CLI (workstation binary or inside
 the container):
 
 ```sh
-tsugi mcp --server http://192.168.1.50:4242
-# or: docker compose exec tsugi-board /tsugi mcp --server http://192.168.1.50:4242
+tsugi mcp --server http://<host>:4242
+# or: docker compose exec tsugi-board /tsugi mcp --server http://<host>:4242
 ```
 
 Equivalent client configuration snippets:
@@ -34,14 +34,14 @@ Equivalent client configuration snippets:
 **Claude Code**
 
 ```sh
-claude mcp add --transport http tsugi http://192.168.1.50:4242/mcp
+claude mcp add --transport http tsugi http://<host>:4242/mcp
 ```
 
 **Codex** (`~/.codex/config.toml`)
 
 ```toml
 [mcp_servers.tsugi]
-url = "http://192.168.1.50:4242/mcp"
+url = "http://<host>:4242/mcp"
 ```
 
 **Gemini CLI** (`~/.gemini/settings.json`)
@@ -50,7 +50,7 @@ url = "http://192.168.1.50:4242/mcp"
 {
   "mcpServers": {
     "tsugi": {
-      "httpUrl": "http://192.168.1.50:4242/mcp"
+      "httpUrl": "http://<host>:4242/mcp"
     }
   }
 }
@@ -344,11 +344,11 @@ loop:
   `tsugi --version` prints the build version.
 
 ```sh
-tsugi --server http://192.168.1.50:4242 add "Fix login" -p api -d "details" \
+tsugi --server http://<host>:4242 add "Fix login" -p api -d "details" \
   --tags bug,auth --priority P1 --status todo --waits-on api#4 --human
-tsugi --server http://192.168.1.50:4242 export -p api -f md -o board.md
-tsugi --server http://192.168.1.50:4242 export -f json -o board.json
-tsugi --server http://192.168.1.50:4242 mcp
+tsugi --server http://<host>:4242 export -p api -f md -o board.md
+tsugi --server http://<host>:4242 export -f json -o board.json
+tsugi --server http://<host>:4242 mcp
 ```
 
 `export` writes one file containing every task (all statuses), ordered by

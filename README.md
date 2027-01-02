@@ -50,10 +50,10 @@ ready-to-paste snippets for Claude Code, Codex, and Gemini CLI:
 ```sh
 # Build the thin client locally, or download a release binary.
 go build -o tsugi ./cmd/tsugi
-./tsugi mcp --server http://192.168.1.50:4242
+./tsugi mcp --server http://<host>:4242
 
 # Or run the client binary inside the container (no shell needed):
-docker compose exec tsugi-board /tsugi mcp --server http://192.168.1.50:4242
+docker compose exec tsugi-board /tsugi mcp --server http://<host>:4242
 ```
 
 For **OpenCode**, add a remote MCP server in `~/.config/opencode/opencode.jsonc`
@@ -66,7 +66,7 @@ with OAuth disabled (TsugiBoard has no auth):
     "servers": {
       "tsugi": {
         "type": "remote",
-        "url": "http://192.168.1.50:4242/mcp",
+        "url": "http://<host>:4242/mcp",
         "oauth": false
       }
     }
@@ -106,9 +106,9 @@ rules.
 `--server`, else `TSUGI_SERVER_URL`, else `http://localhost:4242`):
 
 ```sh
-./tsugi --server http://192.168.1.50:4242 add "Fix login" -p api --tags bug --priority P1
-./tsugi --server http://192.168.1.50:4242 export -f md -o board.md
-./tsugi --server http://192.168.1.50:4242 export -f json -o board.json
+./tsugi --server http://<host>:4242 add "Fix login" -p api --tags bug --priority P1
+./tsugi --server http://<host>:4242 export -f md -o board.md
+./tsugi --server http://<host>:4242 export -f json -o board.json
 ./tsugi --version
 ```
 

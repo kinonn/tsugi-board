@@ -5,7 +5,7 @@ The authoritative REST reference is the OpenAPI 3.0 document in
 at `GET /api-docs` (for example `curl http://localhost:4242/api-docs`), so the
 live endpoint always matches the repository copy.
 
-- **Base URL:** `http://<server-host>:4242` by default.
+- **Base URL:** `http://<host>:4242` by default.
 - **Format:** JSON; unknown fields are rejected. Errors are
   `{"error": "..."}` with status 400 (validation/hidden write/cycle), 404
   (unknown ref), 409 (conflict), or 413 (oversized body/image).
