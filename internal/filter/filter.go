@@ -385,6 +385,10 @@ func isMatch(value string, t store.TaskView, unresolved []map[int64]bool) bool {
 		return isWaiting(t, unresolved)
 	case "archived":
 		return !t.ArchivedAt.IsZero()
+	case "claimed":
+		return t.ClaimKey != ""
+	case "blocked":
+		return t.Blocked
 	default:
 		return false
 	}

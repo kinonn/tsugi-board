@@ -930,21 +930,21 @@ func TestTakenByLifecycle(t *testing.T) {
 		Project: p.Slug, Title: "claimed", Status: store.StatusTodo,
 	}, "human")
 
-	claimed, err := svc.NextTask(ctx, p.Slug, "agent-a")
+	claimed, claimKey, err := svc.NextTaskClaim(ctx, p.Slug, "agent-a")
 	if err != nil {
-		t.Fatalf("NextTask: %v", err)
+		t.Fatalf("NextTaskClaim: %v", err)
 	}
 	if claimed.TakenBy != "agent-a" || claimed.Status != store.StatusDoing {
 		t.Fatalf("after next_task = status %q taken_by %q, want doing/agent-a", claimed.Status, claimed.TakenBy)
 	}
 	ref := service.TaskRef(claimed.Ref)
 
-	out, err := svc.UpdateTask(ctx, ref, service.Patch{Title: ptr("renamed")}, nil, "agent-a")
+	out, err := svc.UpdateTask(ctx, ref, service.Patch{Title: ptr("renamed"), Claim: claimKey}, nil, "agent-a")
 	if err != nil || out.TakenBy != "agent-a" {
 		t.Errorf("taken_by after title edit while doing = %q (err %v), want agent-a", out.TakenBy, err)
 	}
 
-	out, err = svc.UpdateTask(ctx, ref, service.Patch{Status: ptr(store.StatusReview)}, nil, "agent-a")
+	out, err = svc.UpdateTask(ctx, ref, service.Patch{Status: ptr(store.StatusReview), Claim: claimKey}, nil, "agent-a")
 	if err != nil || out.TakenBy != "" {
 		t.Errorf("taken_by after leaving doing to review = %q (err %v), want cleared", out.TakenBy, err)
 	}
@@ -1260,7 +1260,7 @@ func TestDueDatesLifecycleFilterAndNextTaskOrdering(t *testing.T) {
 	}
 
 	// Clearing due_date removes it from JSON.
-	cleared, err := svc.UpdateTask(ctx, service.TaskRef(second.Ref), service.Patch{DueDate: ptr("")}, nil, "agent")
+	cleared, err := svc.UpdateTask(ctx, service.TaskRef(second.Ref), service.Patch{DueDate: ptr(""), Force: true}, nil, "agent")
 	if err != nil || cleared.DueDate != "" {
 		t.Fatalf("clear due_date = %q err=%v", cleared.DueDate, err)
 	}
@@ -1398,7 +1398,7 @@ func TestArchivedBlockerResolvesWaits(t *testing.T) {
 	if _, err := svc.UpdateTask(ctx, service.TaskRef(blocker.Ref), service.Patch{Archived: ptr(false)}, nil, "human"); err != nil {
 		t.Fatalf("restore blocker: %v", err)
 	}
-	if _, err := svc.UpdateTask(ctx, service.TaskRef(dependent.Ref), service.Patch{Status: ptr(store.StatusTodo)}, nil, "human"); err != nil {
+	if _, err := svc.UpdateTask(ctx, service.TaskRef(dependent.Ref), service.Patch{Status: ptr(store.StatusTodo), Force: true}, nil, "human"); err != nil {
 		t.Fatalf("reset dependent: %v", err)
 	}
 	waiting, err = svc.ListTasks(ctx, "is:waiting", "wait")
@@ -1444,5 +1444,148 @@ func TestArchiveOpenCountsAndProjectSummary(t *testing.T) {
 	}
 	if !foundCounts {
 		t.Fatalf("active project missing from summaries: %+v", summaries)
+	}
+}
+
+func TestEnforcedClaimsLifecycleAndLocking(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := openService(t)
+	mustProject(t, svc, "Claims")
+
+	queued := mustCreate(t, svc, service.CreateInput{
+		Project: "claims", Title: "queued",
+	}, "human")
+	next, key, err := svc.NextTaskClaim(ctx, "claims", "claude")
+	if err != nil || next == nil {
+		t.Fatalf("NextTaskClaim: task=%v err=%v", next, err)
+	}
+	if next.Ref != queued.Ref || !next.Claimed || key == "" {
+		t.Fatalf("NextTaskClaim task=%+v key=%q", next, key)
+	}
+	if next.TakenBy != "claude" {
+		t.Fatalf("taken_by = %q, want claude", next.TakenBy)
+	}
+	// The claim key is never exposed through TaskOut JSON or detail/list.
+	for _, m := range []map[string]any{jsonMap(t, next)} {
+		for _, secretField := range []string{"claim_key", "claim", "force"} {
+			if _, ok := m[secretField]; ok {
+				t.Fatalf("TaskOut JSON exposes %q: %v", secretField, m)
+			}
+		}
+	}
+	listed, err := svc.ListTasks(ctx, "is:claimed", "claims")
+	if err != nil || len(listed) != 1 || listed[0].Ref != queued.Ref {
+		t.Fatalf("ListTasks is:claimed = %+v err=%v", listed, err)
+	}
+	rawList, _ := json.Marshal(listed)
+	if strings.Contains(string(rawList), key) {
+		t.Fatalf("claim key leaked in list_tasks JSON: %s", rawList)
+	}
+
+	// Comment-only updates stay allowed without the key.
+	if _, err := svc.UpdateTask(ctx, service.TaskRef(queued.Ref), service.Patch{}, ptr("peer note"), "codex"); err != nil {
+		t.Fatalf("comment-only update on claimed task: %v", err)
+	}
+	// Mutating updates without or with a wrong key are refused.
+	if _, err := svc.UpdateTask(ctx, service.TaskRef(queued.Ref), service.Patch{Title: ptr("hijack")}, nil, "codex"); !errors.Is(err, service.ErrClaimed) {
+		t.Fatalf("update without claim err = %v, want ErrClaimed", err)
+	}
+	if _, err := svc.UpdateTask(ctx, service.TaskRef(queued.Ref), service.Patch{Title: ptr("hijack"), Claim: "wrong"}, nil, "codex"); !errors.Is(err, service.ErrClaimed) {
+		t.Fatalf("update with wrong claim err = %v, want ErrClaimed", err)
+	}
+	// The holder with the key can mutate and mark blocked.
+	blocked, err := svc.UpdateTask(ctx, service.TaskRef(queued.Ref), service.Patch{
+		Blocked: ptr(true), Claim: key, Title: ptr("queued v2"),
+	}, nil, "claude")
+	if err != nil {
+		t.Fatalf("holder update: %v", err)
+	}
+	if !blocked.Blocked || !blocked.Claimed || blocked.Title != "queued v2" {
+		t.Fatalf("holder update = %+v", blocked)
+	}
+	blockedList, err := svc.ListTasks(ctx, "is:blocked", "claims")
+	if err != nil || len(blockedList) != 1 || blockedList[0].Ref != queued.Ref {
+		t.Fatalf("ListTasks is:blocked = %+v err=%v", blockedList, err)
+	}
+	// Force overrides the lock.
+	forced, err := svc.UpdateTask(ctx, service.TaskRef(queued.Ref), service.Patch{
+		Title: ptr("forced"), Force: true,
+	}, nil, "human")
+	if err != nil || forced.Title != "forced" || !forced.Claimed {
+		t.Fatalf("forced update = %+v err=%v", forced, err)
+	}
+
+	// Release requires the matching key (or force), clears claim/blocked and returns to todo.
+	if _, err := svc.ReleaseTask(ctx, service.TaskRef(queued.Ref), "claude", "wrong", false); !errors.Is(err, service.ErrClaimed) {
+		t.Fatalf("release wrong key err = %v, want ErrClaimed", err)
+	}
+	released, err := svc.ReleaseTask(ctx, service.TaskRef(queued.Ref), "claude", key, false)
+	if err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if released.Status != store.StatusTodo || released.Claimed || released.Blocked || released.TakenBy != "" {
+		t.Fatalf("released task = %+v", released)
+	}
+
+	// claim_task on a specific todo task, same-name sessions are kept apart.
+	specific := mustCreate(t, svc, service.CreateInput{Project: "claims", Title: "specific"}, "human")
+	claimed, key2, err := svc.ClaimTask(ctx, service.TaskRef(specific.Ref), "codex", "", false)
+	if err != nil || !claimed.Claimed || claimed.Status != store.StatusDoing || key2 == "" {
+		t.Fatalf("ClaimTask specific = %+v key=%q err=%v", claimed, key2, err)
+	}
+	if _, _, err := svc.ClaimTask(ctx, service.TaskRef(specific.Ref), "codex", "", false); !errors.Is(err, service.ErrClaimed) {
+		t.Fatalf("same-name second claim err = %v, want ErrClaimed", err)
+	}
+	if _, err := svc.UpdateTask(ctx, service.TaskRef(specific.Ref), service.Patch{Title: ptr("nope"), Claim: key}, nil, "codex"); !errors.Is(err, service.ErrClaimed) {
+		t.Fatalf("old key after takeover should fail, err = %v", err)
+	}
+	// force takeover gives a new key; old key stops working.
+	taken, key3, err := svc.ClaimTask(ctx, service.TaskRef(specific.Ref), "claude", "", true)
+	if err != nil || key3 == "" || key3 == key2 || taken.TakenBy != "claude" {
+		t.Fatalf("force claim = %+v key=%q err=%v", taken, key3, err)
+	}
+	if _, err := svc.UpdateTask(ctx, service.TaskRef(specific.Ref), service.Patch{Title: ptr("stale"), Claim: key2}, nil, "codex"); !errors.Is(err, service.ErrClaimed) {
+		t.Fatalf("old claim key update err = %v, want ErrClaimed", err)
+	}
+
+	// Block then resume with the same key.
+	blocked2, err := svc.UpdateTask(ctx, service.TaskRef(specific.Ref), service.Patch{Blocked: ptr(true), Claim: key3}, nil, "claude")
+	if err != nil || !blocked2.Blocked {
+		t.Fatalf("block specific: %+v err=%v", blocked2, err)
+	}
+	resumed, key3b, err := svc.ClaimTask(ctx, service.TaskRef(specific.Ref), "claude", key3, false)
+	if err != nil || resumed.Blocked || !resumed.Claimed || key3b != key3 {
+		t.Fatalf("resume claim = %+v key=%q err=%v", resumed, key3b, err)
+	}
+
+	// Leaving doing ends the claim and clears blocked/taken_by.
+	left, err := svc.UpdateTask(ctx, service.TaskRef(specific.Ref), service.Patch{Status: ptr(store.StatusReview), Claim: key3}, nil, "claude")
+	if err != nil || left.Claimed || left.Blocked || left.TakenBy != "" {
+		t.Fatalf("leave doing = %+v err=%v", left, err)
+	}
+
+	// Archiving clears the claim; archived tasks cannot be claimed.
+	third := mustCreate(t, svc, service.CreateInput{Project: "claims", Title: "third"}, "human")
+	_, key4, err := svc.ClaimTask(ctx, service.TaskRef(third.Ref), "agent", "", false)
+	if err != nil {
+		t.Fatalf("claim third: %v", err)
+	}
+	archived, err := svc.UpdateTask(ctx, service.TaskRef(third.Ref), service.Patch{Archived: ptr(true), Claim: key4}, nil, "agent")
+	if err != nil || archived.Claimed || archived.Blocked || archived.TakenBy != "" {
+		t.Fatalf("archive claimed = %+v err=%v", archived, err)
+	}
+	if _, _, err := svc.ClaimTask(ctx, service.TaskRef(third.Ref), "agent", "", true); err == nil {
+		t.Fatal("claiming an archived task succeeded")
+	}
+
+	// Human-owned and waiting tasks cannot be claimed.
+	humanTask := mustCreate(t, svc, service.CreateInput{Project: "claims", Title: "human", Human: true}, "human")
+	if _, _, err := svc.ClaimTask(ctx, service.TaskRef(humanTask.Ref), "agent", "", false); err == nil {
+		t.Fatal("claiming a human task succeeded")
+	}
+	blocker := mustCreate(t, svc, service.CreateInput{Project: "claims", Title: "blocker", Human: true}, "human")
+	waitingTask := mustCreate(t, svc, service.CreateInput{Project: "claims", Title: "waiting", WaitsOn: []string{blocker.Ref}}, "human")
+	if _, _, err := svc.ClaimTask(ctx, service.TaskRef(waitingTask.Ref), "agent", "", false); err == nil {
+		t.Fatal("claiming a waiting task succeeded")
 	}
 }

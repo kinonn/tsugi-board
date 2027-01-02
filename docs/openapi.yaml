@@ -78,7 +78,8 @@ paths:
         Returns tasks from enabled columns only, in column enum order
         (backlog, todo, doing, review, done, closed) and position ascending
         within each column. Done and closed columns are capped to the newest
-        50 tasks each unless `done=all`.
+        50 tasks each unless `done=all`. Archived tasks are excluded unless the
+        filter query contains a non-negated `is:archived`.
       parameters:
         - name: project
           in: query
@@ -141,7 +142,7 @@ paths:
           description: Optional project slug filter (case-insensitive).
       responses:
         "200":
-          description: Every task in all statuses (including hidden columns)
+          description: Every task in all statuses (including hidden columns and archived tasks)
           content:
             application/json:
               schema:
@@ -214,7 +215,10 @@ paths:
         save nothing. `comment` is capped at 16384 bytes by the service layer.
         Moving to another project keeps the task number unless it collides,
         in which case the next project number is allocated. Pure `position`
-        reorder emits no event.
+        reorder emits no event. While a task is claimed, mutating patches
+        require the matching `claim` key or `force: true` (409 otherwise);
+        comment-only patches are allowed. `blocked` requires an active claim.
+        `archived` clears any claim; leaving doing also ends the claim.
       requestBody:
         required: true
         content:
@@ -365,6 +369,77 @@ paths:
                 format: binary
         "404":
           $ref: "#/components/responses/NotFound"
+
+  /api/tasks/{idOrRef}/claim:
+    parameters:
+      - name: idOrRef
+        in: path
+        required: true
+        description: Global task id or public ref.
+        schema:
+          type: string
+    post:
+      tags: [tasks]
+      summary: Claim a task for an agent session
+      description: |
+        Claims a specific todo task (non-human, not waiting, project not
+        archived) by moving it to doing and returning a one-time claim key.
+        Passing an existing matching key resumes a blocked claim; `force`
+        takes over another session's claim and mints a new key. The key is
+        never returned by TaskOut or listing endpoints.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClaimRequest"
+      responses:
+        "201":
+          description: Claimed task and claim key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClaimResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/tasks/{idOrRef}/release:
+    parameters:
+      - name: idOrRef
+        in: path
+        required: true
+        description: Global task id or public ref.
+        schema:
+          type: string
+    post:
+      tags: [tasks]
+      summary: Release a claim and return the task to todo
+      description: |
+        Clears the task's claim, blocked flag, and holder, and moves it back
+        to todo. Requires the matching claim key unless `force: true`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClaimRequest"
+      responses:
+        "200":
+          description: Released task
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleaseResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
 
   /api/projects:
     get:
@@ -608,7 +683,7 @@ paths:
 components:
   responses:
     BadRequest:
-      description: Validation error, hidden property write, waits_on cycle, disabled column/priority, or malformed JSON
+      description: Validation error, hidden property write, waits_on cycle, disabled column/priority, blocked without claim, or malformed JSON
       content:
         application/json:
           schema:
@@ -620,7 +695,7 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     Conflict:
-      description: Conflicting state
+      description: Conflicting state (including a claimed task updated without its claim key or force)
       content:
         application/json:
           schema:
@@ -688,6 +763,12 @@ components:
           type: boolean
         taken_by:
           type: string
+        claimed:
+          type: boolean
+          description: True when an active claim key is held (omitted when false).
+        blocked:
+          type: boolean
+          description: True when the claim holder marked the task blocked (omitted when false).
         waiting_on:
           type: array
           items:
@@ -855,12 +936,50 @@ components:
         archived:
           type: boolean
           description: True archives the task; false restores it. Archived tasks are hidden by default unless a filter contains `is:archived`.
+        blocked:
+          type: boolean
+          description: Mark a claimed task blocked or unblocked; requires an active claim and its key (or force).
+        claim:
+          type: string
+          description: Claim key returned by next_task/claim_task; required for mutating a claimed task unless force is true.
+        force:
+          type: boolean
+          description: Override a claim without its key. Never persisted.
         comment:
           type: string
           description: Optional atomic handoff comment (max 16384 bytes, non-empty if present).
         position:
           type: integer
           description: Pure reorder when used alone (emits no event).
+
+    ClaimRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        agent:
+          type: string
+          description: Agent/session name recorded as holder and event author (defaults to `agent` for claim, `human` for release).
+        claim:
+          type: string
+          description: Existing claim key to resume (claim) or match (release).
+        force:
+          type: boolean
+          description: Override another session's claim.
+    ClaimResult:
+      type: object
+      required: [task, claim]
+      properties:
+        task:
+          $ref: "#/components/schemas/TaskOut"
+        claim:
+          type: string
+          description: One-time claim key; store it and pass as claim on mutating updates.
+    ReleaseResult:
+      type: object
+      required: [task]
+      properties:
+        task:
+          $ref: "#/components/schemas/TaskOut"
 
     Project:
       type: object

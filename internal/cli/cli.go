@@ -556,6 +556,9 @@ func writeMarkdownTask(b *strings.Builder, t service.TaskOut, comments []service
 	if t.TakenBy != "" {
 		fmt.Fprintf(b, "- Taken by: %s\n", t.TakenBy)
 	}
+	if t.Blocked {
+		b.WriteString("- Blocked: yes\n")
+	}
 	waits := t.WaitsOn
 	if len(waits) == 0 {
 		waits = t.WaitingOn

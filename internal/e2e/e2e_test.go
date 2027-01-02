@@ -644,7 +644,7 @@ func TestSpec11HumanFlow(t *testing.T) {
 func TestSpec11AgentMCPFlow(t *testing.T) {
 	env := newE2EEnv(t)
 
-	// Exhaustive six-tool surface.
+	// Exhaustive eight-tool surface.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	toolsRes, err := env.mcp.ListTools(ctx, nil)
@@ -656,7 +656,7 @@ func TestSpec11AgentMCPFlow(t *testing.T) {
 		gotTools = append(gotTools, tool.Name)
 	}
 	sort.Strings(gotTools)
-	wantTools := []string{"add_task", "get_task", "list_projects", "list_tasks", "next_task", "update_task"}
+	wantTools := []string{"add_task", "claim_task", "get_task", "list_projects", "list_tasks", "next_task", "release_task", "update_task"}
 	if strings.Join(gotTools, ",") != strings.Join(wantTools, ",") {
 		t.Fatalf("MCP tools = %v, want exactly %v", gotTools, wantTools)
 	}
@@ -713,11 +713,15 @@ func TestSpec11AgentMCPFlow(t *testing.T) {
 	}
 
 	var next struct {
-		Task *service.TaskOut `json:"task"`
+		Task  *service.TaskOut `json:"task"`
+		Claim string           `json:"claim"`
 	}
 	env.callOK("next_task", map[string]any{"project": "agent-flow"}, &next)
 	if next.Task == nil {
 		t.Fatal("next_task returned null, want eligible candidate")
+	}
+	if next.Claim == "" || !next.Task.Claimed {
+		t.Fatalf("next_task claim missing: task=%+v claim=%q", next.Task, next.Claim)
 	}
 	if next.Task.Ref != candidate.Ref {
 		t.Fatalf("next_task claimed %q, want %q", next.Task.Ref, candidate.Ref)
@@ -760,6 +764,7 @@ func TestSpec11AgentMCPFlow(t *testing.T) {
 		"status":    "review",
 		"escalated": true,
 		"comment":   handoffComment,
+		"claim":     next.Claim,
 	}, &updated)
 	if updated.Status != store.StatusReview || !updated.Escalated {
 		t.Fatalf("handoff task = %+v, want review+escalated", updated)

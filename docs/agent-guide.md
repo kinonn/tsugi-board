@@ -12,14 +12,19 @@ correctly, hand work off, and consume live events.
 
 - **Transport:** Streamable HTTP only. There is **no stdio MCP mode**.
 - **Endpoint:** `http://<host>:4242/mcp` (default port 4242).
-- **Tool count:** exactly six tools: `list_projects`, `list_tasks`,
-  `get_task`, `next_task`, `add_task`, `update_task`. There are no MCP tools for
-  comments, projects, images, or deletion; those are REST/UI operations (see
-  §6).
+- **Tool count:** eight tools: `list_projects`, `list_tasks`, `get_task`,
+  `next_task`, `claim_task`, `release_task`, `add_task`, `update_task`. There
+  are no MCP tools for comments, projects, images, or deletion; those are
+  REST/UI operations (see §6).
 - **Caller name:** the MCP client name (`clientInfo.name`, fallback `agent`)
-  is recorded as `taken_by` when claiming a task and as the comment author
-  when you pass a comment to `update_task`. It is cosmetic attribution, not
-  authentication.
+  is recorded as `taken_by` and the claim holder when claiming a task, and as
+  the comment author when you pass a comment to `update_task`. It is cosmetic
+  attribution, not authentication.
+- **Claims:** `next_task` / `claim_task` return a claim key. Keep it for the
+  life of the task and pass `claim` on every mutating `update_task` until the
+  task leaves `doing` (or is archived/released). The key is never returned by
+  `get_task`, `list_tasks`, or exports. Claims are collision coordination,
+  not security: anyone with server access can still use `force:true`.
 
 Print ready-made snippets from the `tsugi` CLI (workstation binary or inside
 the container):
@@ -81,11 +86,14 @@ returns 404 while the REST API and web UI keep working.
 - `waits_on` lists refs of tasks in the same project that block this task.
   `waiting_on` is the resolved list of currently unfinished blockers.
 - `taken_by` is set when a task enters `doing` (MCP client name, or `human`
-  from the UI/REST) and cleared whenever it leaves `doing`.
+  from the UI/REST) and cleared whenever it leaves `doing`. `claimed: true`
+  means an active keyed claim exists; `blocked: true` means its holder marked
+  it stuck. Claims end automatically when the task leaves `doing`, is
+  archived, or is released.
 - `escalated` marks a task handed to a human; it clears only when `status`
   changes (not on reorder or project-only move).
 
-## 3. The six MCP tools
+## 3. The eight MCP tools
 
 All tools take a JSON object. Unknown fields are rejected.
 
@@ -120,14 +128,15 @@ a task in a hidden column or archived.
 
 Arguments: `{ "project"?: string }`; omitted means across all projects.
 
-Returns `{ "task": TaskOut }` or `{ "task": null }` when nothing is eligible.
-Selection is atomic in one transaction, so two callers can never claim the
-same task.
+Returns `{ "task": TaskOut, "claim": "<key>" }` or `{ "task": null }` when
+nothing is eligible. Selection is atomic in one transaction, so two callers
+can never claim the same task. Keep the returned claim key; mutating
+`update_task` calls on the task need it until the claim ends.
 
 Eligibility:
 
 - `status` is exactly `todo` (never `backlog`, `doing`, `review`, `done`, or
-  `closed`).
+  `closed`), and the task is not archived.
 - `human` is false.
 - Not waiting on any unfinished blocker (blocked unless every blocker is
   `done`, or `closed` when that column is enabled; `review` does not unblock).
@@ -137,7 +146,28 @@ Order: priority ascending (unset counts as `P2`; when Priority is off the
 priority axis is skipped), then due date (earliest first, undated last), then
 position, then creation time, then global id.
 
-Claiming sets `status: "doing"` and `taken_by` to your MCP client name.
+Claiming sets `status: "doing"`, `taken_by` to your MCP client name, and
+returns a new claim key.
+
+### `claim_task`
+
+Arguments: `{ "ref": string, "claim"?: string, "force"?: boolean }`.
+
+Claims a specific eligible task and returns `{ "task": TaskOut, "claim":
+"<key>" }`. Eligible tasks are unclaimed `todo`, non-human, not waiting on
+unfinished blockers, not archived, in a non-archived project. It moves the
+task to `doing`. Passing the matching claim key resumes your own blocked
+claim (clears `blocked`). Without the key, a task held by another session —
+even one with the same client name — is refused unless `force: true`, which
+takes over the claim and mints a new key (the old key stops working).
+
+### `release_task`
+
+Arguments: `{ "ref": string, "claim"?: string, "force"?: boolean }`.
+
+Hands a claimed task back to the queue: clears the claim, `blocked`, and
+`taken_by`, and moves the task to `todo`. Requires the matching claim key
+unless `force: true`. Returns `{ "task": TaskOut }`.
 
 ### `add_task`
 
@@ -159,22 +189,31 @@ values, archived projects, and cross-project `waits_on` refs are tool errors.
 
 ### `update_task`
 
-Arguments: `{ "ref": string, ...patch, "comment"?: string }`.
+Arguments: `{ "ref": string, ...patch, "claim"?: string, "force"?: boolean,
+"comment"?: string }`.
 
 Mutable fields: `title`, `description`, `due_date` (YYYY-MM-DD, empty string
 clears), `status`, `tags`, `url`, `human`, `priority` (empty string clears),
 `project` (target slug), `waits_on` (replacement array), `escalated`,
-`archived` (`true` archives, `false` restores). Optional `comment` is saved in
-the same transaction.
+`archived` (`true` archives, `false` restores), `blocked` (`true`/`false` on
+an actively claimed task). Optional `comment` is saved in the same
+transaction.
 
 Rules:
 
 - At least one mutation or a comment is required; an empty call is an error.
 - A comment-only update is allowed. Comments must be non-empty and at most
   16384 bytes (16 KiB).
+- **Claim lock:** while a task has an active claim, any mutating update needs
+  `claim` equal to that task's claim key, or `force: true`. A missing/wrong
+  key is a tool error naming the holder; a comment-only update is still
+  allowed without the key. `blocked` also requires an active claim.
 - The whole call is **atomic**: an empty/oversize comment, hidden-property
-  write, disabled column/priority, waits_on cycle or self-reference, or any
-  other validation failure saves nothing and appends no event.
+  write, disabled column/priority, waits_on cycle or self-reference, claimed
+  key mismatch, or any other validation failure saves nothing and appends no
+  event.
+- Leaving `doing` (done, review, closed, todo, backlog) ends the claim and
+  clears `taken_by`, the claim key, and `blocked`.
 - Deleting a task (REST/UI) is permissive: references to it are removed from
   other tasks' `waits_on`. Cycles and self-references are rejected on
   create/update.
@@ -197,33 +236,33 @@ Verified: <tests/checks run and results>
 Next step: <exact next action or command>
 ```
 
-**Escalate to a human** (places the task in `review`, marks it escalated, and
-leaves the task blocking dependents until moved):
+**Escalate to a human** (places the task in `review`, marks it escalated,
+clears the claim, and leaves the task blocking dependents until moved; pass
+the key you were given when claiming):
 
 ```json
 {
   "ref": "api#12",
   "status": "review",
   "escalated": true,
+  "claim": "<key from next_task or claim_task>",
   "comment": "Completed: reproduced the failure\nRemaining: decide on API shape\nVerified: failing test added\nNext step: human picks status todo or done"
 }
 ```
 
-**Hand back to the agent queue** (moving out of `review` also clears
-`escalated`):
+**Hand back unfinished** (releases the claim and returns to todo):
 
 ```json
-{
-  "ref": "api#12",
-  "status": "todo",
-  "comment": "Completed: API shape approved\nRemaining: implement handler\nVerified: design reviewed\nNext step: claim with next_task and implement"
-}
+{ "ref": "api#12", "claim": "<key>", "force": false }
 ```
 
+using the `release_task` tool, with a handoff comment via `update_task`.
+
 Typical loop: `list_projects` → `next_task` (optionally with `project`) →
-`get_task` to read existing comments → do the work → `update_task` with the
-handoff comment. Call `update_task` with `status: "done"` only when the task
-is actually finished.
+keep the returned `claim` key → `get_task` to read existing comments → do the
+work → `update_task` with the claim key and handoff comment. Call
+`update_task` with `status: "done"` only when the task is actually finished;
+leaving `doing` ends the claim.
 
 ## 5. Filter syntax and examples
 
@@ -242,6 +281,7 @@ qualifier-looking string literally. Unknown qualifiers are plain text.
 | `priority:` | `P0`..`P3` equality with `<`, `<=`, `>`, `>=`, or `a..b`; unset counts as `P2` |
 | `is:human`, `is:waiting`, `is:escalated` | boolean state |
 | `is:archived` | opt archived tasks into `list_tasks` / board results; default results exclude them |
+| `is:claimed`, `is:blocked` | active keyed claim / claim holder marked blocked |
 | `has:` / `no:` | presence over `description`, `due`, `priority`, `tags`, `url`, `comments`, `images` |
 
 Examples:
@@ -349,7 +389,9 @@ loop:
   orientation. Notable REST-only mutations: create/rename/archive/restore/
   reorder projects, delete tasks, add comments (`POST
   /api/tasks/{ref}/comments`), upload images (`POST
-  /api/tasks/{ref}/images`), and change settings.
+  /api/tasks/{ref}/images`), and change settings. Claims have REST parity:
+  `POST /api/tasks/{ref}/claim` and `POST /api/tasks/{ref}/release`; PATCH
+  accepts `claim` and `force` for claimed tasks.
 - **CLI (`tsugi`):** a thin HTTP client for workstations. Server URL comes
   from `--server`, else `TSUGI_SERVER_URL`, else `http://localhost:4242`.
   `tsugi` with no arguments (or `tsugi serve`) starts the server;

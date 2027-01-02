@@ -119,6 +119,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/tasks/{ref}", s.handleDeleteTask)
 	s.mux.HandleFunc("POST /api/tasks/{ref}/comments", s.handleAddComment)
 	s.mux.HandleFunc("POST /api/tasks/{ref}/images", s.handleUploadImage)
+	s.mux.HandleFunc("POST /api/tasks/{ref}/claim", s.handleClaimTask)
+	s.mux.HandleFunc("POST /api/tasks/{ref}/release", s.handleReleaseTask)
 
 	s.mux.HandleFunc("GET /api/images/{taskID}/{filename}", s.handleServeImage)
 
@@ -188,6 +190,8 @@ func statusForError(err error) int {
 		return http.StatusBadRequest
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, service.ErrNoTask):
 		return http.StatusNotFound
+	case errors.Is(err, service.ErrClaimed):
+		return http.StatusConflict
 	default:
 		if strings.Contains(strings.ToLower(err.Error()), "constraint") {
 			return http.StatusConflict
@@ -331,7 +335,8 @@ type patchTaskRequest struct {
 func patchIsEmpty(p service.Patch) bool {
 	return p.Title == nil && p.Description == nil && p.DueDate == nil && p.Status == nil &&
 		p.Tags == nil && p.URL == nil && p.Human == nil && p.Priority == nil &&
-		p.Project == nil && p.WaitsOn == nil && p.Escalated == nil && p.Archived == nil
+		p.Project == nil && p.WaitsOn == nil && p.Escalated == nil && p.Archived == nil &&
+		p.Blocked == nil
 }
 
 func (s *Server) handlePatchTask(w http.ResponseWriter, r *http.Request) {
@@ -367,6 +372,46 @@ func (s *Server) handlePatchTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+type claimTaskRequest struct {
+	Agent string `json:"agent,omitempty"`
+	Claim string `json:"claim,omitempty"`
+	Force bool   `json:"force,omitempty"`
+}
+
+func (s *Server) handleClaimTask(w http.ResponseWriter, r *http.Request) {
+	var req claimTaskRequest
+	if !decodeOrWrite(w, r, &req) {
+		return
+	}
+	caller := strings.TrimSpace(req.Agent)
+	if caller == "" {
+		caller = "agent"
+	}
+	task, claim, err := s.svc.ClaimTask(r.Context(), service.TaskRef(r.PathValue("ref")), caller, req.Claim, req.Force)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"task": task, "claim": claim})
+}
+
+func (s *Server) handleReleaseTask(w http.ResponseWriter, r *http.Request) {
+	var req claimTaskRequest
+	if !decodeOrWrite(w, r, &req) {
+		return
+	}
+	caller := strings.TrimSpace(req.Agent)
+	if caller == "" {
+		caller = "human"
+	}
+	task, err := s.svc.ReleaseTask(r.Context(), service.TaskRef(r.PathValue("ref")), caller, req.Claim, req.Force)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"task": task})
 }
 
 func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
