@@ -68,6 +68,7 @@ type TaskOut struct {
 	DoingStartedAt     *time.Time       `json:"doing_started_at,omitempty"`
 	DoneAt             *time.Time       `json:"done_at,omitempty"`
 	DoingToDoneSeconds *int64           `json:"doing_to_done_seconds,omitempty"`
+	ArchivedAt         *time.Time       `json:"archived_at,omitempty"`
 }
 
 // StageEntryOut is one recorded stage entry for a task.
@@ -116,6 +117,25 @@ type Patch struct {
 	Project     *string           `json:"project,omitempty"`
 	WaitsOn     *[]string         `json:"waits_on,omitempty"`
 	Escalated   *bool             `json:"escalated,omitempty"`
+	Archived    *bool             `json:"archived,omitempty"`
+}
+
+func taskArchived(t store.TaskView) bool {
+	return !t.ArchivedAt.IsZero()
+}
+
+// filterIncludesArchived reports whether the filter explicitly opts archived
+// tasks in via a non-negated is:archived term.
+func filterIncludesArchived(expr filter.Expr) bool {
+	for _, term := range expr.Terms {
+		if term.Negated || term.Qualifier != "is" {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(term.Value), "archived") {
+			return true
+		}
+	}
+	return false
 }
 
 // SettingsPatch is a partial settings update.
@@ -210,6 +230,10 @@ func Project(t store.TaskView, comments []store.Comment, settings store.Settings
 	}
 	out.DoingStartedAt, out.DoneAt, out.DoingToDoneSeconds = stageTiming(t.StageHistory, t.Status)
 	out.DueDate = t.DueDate
+	if !t.ArchivedAt.IsZero() {
+		at := t.ArchivedAt
+		out.ArchivedAt = &at
+	}
 	if !hiddenProperty(settings, "description") {
 		out.Description = t.Description
 	}
@@ -408,6 +432,9 @@ func blockedByWaits(v store.TaskView, byID map[int64]store.TaskView, settings st
 		if !ok {
 			continue
 		}
+		if !target.ArchivedAt.IsZero() {
+			continue
+		}
 		if target.Status == store.StatusDone {
 			continue
 		}
@@ -422,7 +449,7 @@ func blockedByWaits(v store.TaskView, byID map[int64]store.TaskView, settings st
 func unresolvedMap(views []store.TaskView, settings store.Settings) map[int64]bool {
 	out := make(map[int64]bool, len(views))
 	for _, v := range views {
-		if v.Status == store.StatusDone {
+		if !v.ArchivedAt.IsZero() || v.Status == store.StatusDone {
 			out[v.ID] = false
 		} else if v.Status == store.StatusClosed && settings.ClosedEnabled {
 			out[v.ID] = false
@@ -779,6 +806,7 @@ func (s *Service) ListTasks(ctx context.Context, query string, project string) (
 			includeClosed = true
 		}
 	}
+	includeArchived := filterIncludesArchived(expr)
 	projectSlug := strings.TrimSpace(project)
 	out := []TaskOut{}
 	err = s.store.WithTx(ctx, func(tx *sql.Tx) error {
@@ -801,6 +829,9 @@ func (s *Service) ListTasks(ctx context.Context, query string, project string) (
 		}
 		for _, v := range views {
 			if projectSlug != "" && !strings.EqualFold(viewSlug(v), projectSlug) {
+				continue
+			}
+			if taskArchived(v) && !includeArchived {
 				continue
 			}
 			if v.Status == store.StatusBacklog && !settings.BacklogEnabled {
@@ -948,6 +979,7 @@ func (s *Service) Board(ctx context.Context, project, query string, doneAll ...b
 		return nil, fmt.Errorf("%w: %v", ErrValidation, err)
 	}
 	includeAllDone := len(doneAll) > 0 && doneAll[0]
+	includeArchived := filterIncludesArchived(expr)
 	projectSlug := strings.TrimSpace(project)
 	var board map[store.TaskStatus][]TaskOut
 	err = s.store.WithTx(ctx, func(tx *sql.Tx) error {
@@ -973,6 +1005,9 @@ func (s *Service) Board(ctx context.Context, project, query string, doneAll ...b
 		unresolved := unresolvedMap(views, settings)
 		for _, v := range views {
 			if projectSlug != "" && !strings.EqualFold(viewSlug(v), projectSlug) {
+				continue
+			}
+			if taskArchived(v) && !includeArchived {
 				continue
 			}
 			if _, ok := board[v.Status]; !ok {
@@ -1056,7 +1091,7 @@ func (s *Service) NextTask(ctx context.Context, project string, caller string) (
 		}
 		candidates := make([]store.TaskView, 0)
 		for _, v := range views {
-			if v.Status != store.StatusTodo || v.Human {
+			if v.Status != store.StatusTodo || v.Human || taskArchived(v) {
 				continue
 			}
 			if archived[v.ProjectID] {
@@ -1160,7 +1195,7 @@ func (s *Service) UpdateTask(ctx context.Context, ref TaskRef, patch Patch, comm
 	hasPatch := patch.Title != nil || patch.Description != nil || patch.DueDate != nil ||
 		patch.Status != nil || patch.Tags != nil || patch.URL != nil || patch.Human != nil ||
 		patch.Priority != nil || patch.Project != nil || patch.WaitsOn != nil ||
-		patch.Escalated != nil
+		patch.Escalated != nil || patch.Archived != nil
 	if !hasPatch && comment == nil {
 		return TaskOut{}, fmt.Errorf("%w: empty update", ErrValidation)
 	}
@@ -1343,6 +1378,14 @@ func (s *Service) UpdateTask(ctx context.Context, ref TaskRef, patch Patch, comm
 				newTask.TakenBy = caller
 			} else {
 				newTask.TakenBy = "human"
+			}
+		}
+		if patch.Archived != nil {
+			if *patch.Archived && old.ArchivedAt.IsZero() {
+				newTask.ArchivedAt = time.Now().UTC()
+				newTask.TakenBy = ""
+			} else if !*patch.Archived && !old.ArchivedAt.IsZero() {
+				newTask.ArchivedAt = time.Time{}
 			}
 		}
 
@@ -1681,7 +1724,7 @@ func (s *Service) ListProjectsSummary(ctx context.Context) ([]ProjectSummary, er
 		}
 		open := make(map[int64]int, len(projects))
 		for _, v := range views {
-			if v.Status != store.StatusDone && v.Status != store.StatusClosed {
+			if v.ArchivedAt.IsZero() && v.Status != store.StatusDone && v.Status != store.StatusClosed {
 				open[v.ProjectID]++
 			}
 		}

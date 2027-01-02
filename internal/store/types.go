@@ -67,6 +67,7 @@ type Task struct {
 	Priority    *string
 	Position    int
 	WaitsOn     []int64
+	ArchivedAt  time.Time
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 

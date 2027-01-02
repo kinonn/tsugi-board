@@ -155,7 +155,7 @@ func listProjectsQ(ctx context.Context, q queryer, includeArchivedWithNoOpen boo
 	if !includeArchivedWithNoOpen {
 		query += ` WHERE p.archived = 0 OR EXISTS (
 			SELECT 1 FROM tasks t
-			WHERE t.project_id = p.id AND t.status NOT IN ('done', 'closed')
+			WHERE t.project_id = p.id AND t.status NOT IN ('done', 'closed') AND t.archived_at = ''
 		)`
 	}
 	query += ` ORDER BY p.position ASC, p.id ASC`

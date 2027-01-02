@@ -44,6 +44,7 @@ const I18N = {
     list: 'List',
     filterPlaceholder: 'Filter (f)…',
     humanOnly: 'Human only',
+    showArchived: 'Archived',
     searchTitle: 'Search (/) or Cmd/Ctrl+K',
     search: 'Search',
     newTask: 'New task',
@@ -61,6 +62,9 @@ const I18N = {
     errorArchivedProject: 'This project is archived. Restore it to add tasks.',
     errorGeneric: 'Something went wrong.',
     taskDeleted: 'Task deleted.',
+    taskArchived: 'Task archived.',
+    taskRestored: 'Task restored.',
+    taskArchivedBanner: 'This task is archived. Restore it to show it on the board again.',
     confirmDeleteTask: 'Delete task "{title}"?',
     confirmDeleteSelected: 'Delete {n} selected task(s)? This cannot be undone.',
     newTaskIn: 'New task in {column}',
@@ -211,6 +215,7 @@ const I18N = {
     list: '列表',
     filterPlaceholder: '筛选 (f)…',
     humanOnly: '仅人类任务',
+    showArchived: '已归档',
     searchTitle: '搜索 (/) 或 Cmd/Ctrl+K',
     search: '搜索',
     newTask: '新任务',
@@ -228,6 +233,9 @@ const I18N = {
     errorArchivedProject: '此项目已归档，请先恢复再添加任务。',
     errorGeneric: '出现错误。',
     taskDeleted: '任务已删除。',
+    taskArchived: '任务已归档。',
+    taskRestored: '任务已恢复。',
+    taskArchivedBanner: '此任务已归档。恢复后会重新显示在看板上。',
     confirmDeleteTask: '删除任务“{title}”？',
     confirmDeleteSelected: '删除选中的 {n} 个任务？此操作无法撤销。',
     newTaskIn: '在{column}中新建任务',
@@ -383,6 +391,7 @@ const state = {
   boardTasks: [],
   filterQuery: '',
   humanOnly: false,
+  archivedOnly: false,
   selectedIds: new Set(),
   selectionAnchor: null,
   quickAdd: null,
@@ -1009,6 +1018,8 @@ function renderTopbar() {
   if (listBtn) listBtn.classList.toggle('active', state.view === 'list');
   const humanToggle = $('human-only-toggle');
   if (humanToggle) humanToggle.checked = state.humanOnly;
+  const archivedToggle = $('archived-only-toggle');
+  if (archivedToggle) archivedToggle.checked = state.archivedOnly;
   const filterInput = $('filter-input');
   if (filterInput && filterInput.value !== state.filterQuery) filterInput.value = state.filterQuery;
 }
@@ -1222,6 +1233,7 @@ function taskCardHTML(task, refMap) {
   }
   const dueBadge = dueBadgeHTML(task);
   if (dueBadge) badges.push(dueBadge);
+  if (task.archived_at) badges.push(`<span class="badge badge-archived">${escapeHTML(t('archived'))}</span>`);
   if (task.human) badges.push(`<span class="badge badge-human">${escapeHTML(t('human'))}</span>`);
   if (task.escalated) badges.push(`<span class="badge badge-escalated">${escapeHTML(t('escalated'))}</span>`);
   if (!isHidden('comments') && task.comments) {
@@ -1691,6 +1703,7 @@ function listRowHTML(task, cols, colStyle, refMap) {
         const badges = [];
         const dueBadge = dueBadgeHTML(task);
         if (dueBadge) badges.push(dueBadge);
+        if (task.archived_at) badges.push(`<span class="badge badge-archived">${escapeHTML(t('archived'))}</span>`);
         if (task.escalated) badges.push(`<span class="badge badge-escalated">${escapeHTML(t('escalated'))}</span>`);
         if (waiting) badges.push(`<span class="badge">${escapeHTML(t('waitingOn'))}</span>`);
         return `<div class="col-title list-title-cell"><span class="list-title-text" title="${escapeAttr(task.title)}">${escapeHTML(task.title)}</span>${badges.join('')}</div>`;
@@ -2120,6 +2133,7 @@ function renderPanel() {
   const moveOptions = otherProjects.map((p) => `<option value="${escapeAttr(p.slug)}">${escapeHTML(p.name)} (${escapeHTML(p.slug)})</option>`).join('');
 
   const html = `<form id="panel-form" class="panel-form" autocomplete="off">
+    ${task.archived_at ? `<div class="panel-banner">${escapeHTML(t('taskArchivedBanner'))}</div>` : ''}
     <div class="panel-field">
       <label for="panel-title">${escapeHTML(t('panelTitle'))}</label>
       <input id="panel-title" type="text" value="${escapeAttr(task.title || '')}" autocomplete="off">
@@ -2134,6 +2148,7 @@ function renderPanel() {
     </div>
     <div class="panel-flags">
       <label class="checkbox-label"><input id="panel-human" type="checkbox"${task.human ? ' checked' : ''}> ${escapeHTML(t('human'))}</label>
+      ${task.archived_at ? `<span class="badge badge-archived">${escapeHTML(t('archived'))}</span>` : ''}
       ${task.escalated ? `<span class="badge badge-escalated">${escapeHTML(t('escalated'))}</span>` : ''}
       ${task.taken_by ? `<span class="badge">${escapeHTML(t('takenBy'))} ${escapeHTML(task.taken_by)}</span>` : ''}
     </div>
@@ -2155,6 +2170,7 @@ function renderPanel() {
     </div>
     <div class="panel-footer">
       <button type="button" id="panel-delete-btn" class="btn btn-small btn-danger">${escapeHTML(t('delete'))}</button>
+      <button type="button" id="panel-archive-btn" class="btn btn-small">${escapeHTML(task.archived_at ? t('restore') : t('archive'))}</button>
       <span class="spacer"></span>
       <button type="button" id="panel-close-btn" class="btn">${escapeHTML(t('close'))}</button>
       <button type="submit" id="panel-save-btn" class="btn btn-primary">${escapeHTML(t('saveClose'))}</button>
@@ -2401,6 +2417,25 @@ async function movePanelTask() {
   if (slug === state.panel.detail.task.project) return;
   commitPendingTagInput();
   await savePanel({ close: false, stayOpen: true, toast: t('projectsMoved'), extra: { project: slug } });
+}
+
+async function togglePanelArchive() {
+  if (!state.panel.open || !state.panel.detail) return;
+  const task = state.panel.detail.task;
+  const archive = !task.archived_at;
+  commitPendingTagInput();
+  const patch = collectPanelPatch(null, { archived: archive });
+  hidePanelError();
+  try {
+    await api('/api/tasks/' + encodeURIComponent(state.panel.ref), { method: 'PATCH', body: patch });
+    state.panel.dirty = false;
+    await reloadPanelDetail(true);
+    await loadBoard();
+    showToast(t(archive ? 'taskArchived' : 'taskRestored'), 'ok');
+  } catch (err) {
+    showPanelError(err.message);
+    showToast(err.message, 'error');
+  }
 }
 
 async function deletePanelTask() {
@@ -2820,8 +2855,12 @@ async function loadBoard() {
     return;
   }
   const q = state.filterQuery.trim();
+  const qParts = [];
+  if (q) qParts.push(q);
+  if (state.archivedOnly) qParts.push('is:archived');
+  const fullQuery = qParts.join(' ');
   let path = '/api/board?done=all&project=' + encodeURIComponent(project.slug);
-  if (q) path += '&q=' + encodeURIComponent(q);
+  if (fullQuery) path += '&q=' + encodeURIComponent(fullQuery);
   try {
     const data = await api(path);
     if (seq !== boardRequestSeq) return;
@@ -3137,6 +3176,14 @@ function bindEvents() {
     });
   }
 
+  const archivedOnlyToggle = $('archived-only-toggle');
+  if (archivedOnlyToggle) {
+    archivedOnlyToggle.addEventListener('change', async (e) => {
+      state.archivedOnly = !!e.target.checked;
+      await loadBoard();
+    });
+  }
+
   const searchOpenBtn = $('search-open-btn');
   if (searchOpenBtn) searchOpenBtn.addEventListener('click', openSearch);
   const newTaskBtn = $('new-task-btn');
@@ -3396,6 +3443,10 @@ function bindEvents() {
       }
       if (e.target.closest('#panel-delete-btn')) {
         deletePanelTask();
+        return;
+      }
+      if (e.target.closest('#panel-archive-btn')) {
+        togglePanelArchive();
         return;
       }
       if (e.target.closest('#panel-close-btn')) {

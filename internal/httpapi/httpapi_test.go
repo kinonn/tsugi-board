@@ -983,3 +983,49 @@ func TestDueDateViaREST(t *testing.T) {
 		t.Fatalf("invalid due_date status = %d body=%s, want 400", status, raw)
 	}
 }
+
+func TestTaskArchiveViaREST(t *testing.T) {
+	env := newTestEnv(t)
+	env.createProject("Archive")
+	task := env.createTask(map[string]any{"project": "archive", "title": "Archived task"})
+
+	var archived service.TaskOut
+	env.doJSON(http.MethodPatch, "/api/tasks/"+url.PathEscape(task.Ref), map[string]any{"archived": true}, http.StatusOK, &archived)
+	if archived.ArchivedAt == nil {
+		t.Fatalf("PATCH archived true missing archived_at: %+v", archived)
+	}
+
+	var board struct {
+		Tasks []service.TaskOut `json:"tasks"`
+	}
+	env.doJSON(http.MethodGet, "/api/board?project=archive&done=all", nil, http.StatusOK, &board)
+	if len(board.Tasks) != 0 {
+		t.Fatalf("default board included archived task: %+v", board.Tasks)
+	}
+	env.doJSON(http.MethodGet, "/api/board?project=archive&done=all&q=is%3Aarchived", nil, http.StatusOK, &board)
+	if len(board.Tasks) != 1 || board.Tasks[0].Ref != task.Ref {
+		t.Fatalf("board is:archived = %+v, want %s", board.Tasks, task.Ref)
+	}
+
+	// Direct fetch and export include the archived task.
+	var detail struct {
+		Task service.TaskOut `json:"task"`
+	}
+	env.doJSON(http.MethodGet, "/api/tasks/"+url.PathEscape(task.Ref), nil, http.StatusOK, &detail)
+	if detail.Task.ArchivedAt == nil {
+		t.Fatalf("direct fetch archived task missing archived_at: %+v", detail.Task)
+	}
+	var exported struct {
+		Tasks []service.TaskOut `json:"tasks"`
+	}
+	env.doJSON(http.MethodGet, "/api/tasks?all=true", nil, http.StatusOK, &exported)
+	if len(exported.Tasks) != 1 || exported.Tasks[0].ArchivedAt == nil {
+		t.Fatalf("export missing archived task: %+v", exported.Tasks)
+	}
+
+	var restored service.TaskOut
+	env.doJSON(http.MethodPatch, "/api/tasks/"+url.PathEscape(task.Ref), map[string]any{"archived": false}, http.StatusOK, &restored)
+	if restored.ArchivedAt != nil {
+		t.Fatalf("restored task still archived: %+v", restored)
+	}
+}

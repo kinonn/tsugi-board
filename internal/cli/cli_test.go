@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"tsugi-board/internal/service"
 )
@@ -652,5 +653,18 @@ func TestMarkdownExportIncludesDueDate(t *testing.T) {
 	writeMarkdownTask(&b, task, nil)
 	if !strings.Contains(b.String(), "- Due: 2027-03-04\n") {
 		t.Fatalf("markdown export missing due date:\n%s", b.String())
+	}
+}
+
+func TestMarkdownExportMarksArchivedTask(t *testing.T) {
+	at := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	var b strings.Builder
+	task := service.TaskOut{
+		ID: 1, Project: "api", Number: 2, Ref: "api#2",
+		Title: "Old", Status: "todo", ArchivedAt: &at,
+	}
+	writeMarkdownTask(&b, task, nil)
+	if !strings.Contains(b.String(), "- Archived: yes\n") {
+		t.Fatalf("markdown export missing archived marker:\n%s", b.String())
 	}
 }

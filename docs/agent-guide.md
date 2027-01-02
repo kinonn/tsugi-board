@@ -73,8 +73,9 @@ returns 404 while the REST API and web UI keep working.
   Priority setting is enabled.
 - Optional payload fields (`description`, `due_date`, `tags`, `url`,
   `priority`, `escalated`, `taken_by`, `waiting_on`, `waits_on`, comments
-  count, image count) are omitted when unset, disabled, or hidden by board
-  settings. `due_date` is date-only `YYYY-MM-DD`; empty clears it.
+  count, image count, `archived_at`) are omitted when unset, disabled, or
+  hidden by board settings. `due_date` is date-only `YYYY-MM-DD`; empty
+  clears it. `archived_at` is present only on archived tasks.
 - `human: true` means human-owned: agents must leave that task alone;
   `next_task` skips it.
 - `waits_on` lists refs of tasks in the same project that block this task.
@@ -102,8 +103,9 @@ Arguments: `{ "project"?: string, "filter"?: string }`.
 
 Returns `{ "tasks": [TaskOut ...] }`. Done and closed tasks are excluded
 unless the filter explicitly asks for them (`status:done`, `status:closed`,
-or `status:all`). Hidden columns and hidden properties are omitted, and a
-filter referencing a hidden property matches nothing.
+or `status:all`). Archived tasks are excluded unless the filter contains a
+non-negated `is:archived`. Hidden columns and hidden properties are omitted,
+and a filter referencing a hidden property matches nothing.
 
 ### `get_task`
 
@@ -112,7 +114,7 @@ Arguments: `{ "ref": string }` (`slug#number` or numeric id).
 Returns `{ "task": TaskOut, "comments"?: [...], "waits_on": [refs],
 "blocks": [refs] }`. `blocks` lists tasks that wait on this one. `comments`
 is omitted when the comments property is hidden. Direct fetch still works for
-a task in a hidden column.
+a task in a hidden column or archived.
 
 ### `next_task`
 
@@ -161,8 +163,9 @@ Arguments: `{ "ref": string, ...patch, "comment"?: string }`.
 
 Mutable fields: `title`, `description`, `due_date` (YYYY-MM-DD, empty string
 clears), `status`, `tags`, `url`, `human`, `priority` (empty string clears),
-`project` (target slug), `waits_on` (replacement array), `escalated`. Optional
-`comment` is saved in the same transaction.
+`project` (target slug), `waits_on` (replacement array), `escalated`,
+`archived` (`true` archives, `false` restores). Optional `comment` is saved in
+the same transaction.
 
 Rules:
 
@@ -175,6 +178,10 @@ Rules:
 - Deleting a task (REST/UI) is permissive: references to it are removed from
   other tasks' `waits_on`. Cycles and self-references are rejected on
   create/update.
+- Archiving clears the task's holder/claim and emits `task.updated`. Archived
+  tasks are hidden from the board, lists, search, and `next_task`; direct
+  `get_task` still returns them. An archived blocker counts as resolved for
+  `waits_on` (the edge stays stored and blocks again after restore).
 - Cross-project moves drop `waits_on` edges that would cross projects; the
   call emits `task.moved` events under both projects.
 - Setting `taken_by` happens automatically when entering/leaving `doing`.
@@ -234,6 +241,7 @@ qualifier-looking string literally. Unknown qualifiers are plain text.
 | `due:` | date-only due date: exact `YYYY-MM-DD`, comparisons with `<`, `<=`, `>`, `>=`, or `a..b`; undated tasks never match a due comparison |
 | `priority:` | `P0`..`P3` equality with `<`, `<=`, `>`, `>=`, or `a..b`; unset counts as `P2` |
 | `is:human`, `is:waiting`, `is:escalated` | boolean state |
+| `is:archived` | opt archived tasks into `list_tasks` / board results; default results exclude them |
 | `has:` / `no:` | presence over `description`, `due`, `priority`, `tags`, `url`, `comments`, `images` |
 
 Examples:

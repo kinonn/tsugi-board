@@ -331,7 +331,7 @@ type patchTaskRequest struct {
 func patchIsEmpty(p service.Patch) bool {
 	return p.Title == nil && p.Description == nil && p.DueDate == nil && p.Status == nil &&
 		p.Tags == nil && p.URL == nil && p.Human == nil && p.Priority == nil &&
-		p.Project == nil && p.WaitsOn == nil && p.Escalated == nil
+		p.Project == nil && p.WaitsOn == nil && p.Escalated == nil && p.Archived == nil
 }
 
 func (s *Server) handlePatchTask(w http.ResponseWriter, r *http.Request) {

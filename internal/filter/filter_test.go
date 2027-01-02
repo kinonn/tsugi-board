@@ -429,3 +429,29 @@ func TestDueDateQualifier(t *testing.T) {
 		}
 	}
 }
+
+func TestIsArchivedQualifier(t *testing.T) {
+	settings := store.DefaultSettings()
+	archived := billingTask()
+	archived.ArchivedAt = time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	active := billingTask()
+	cases := []struct {
+		query string
+		task  store.TaskView
+		want  bool
+	}{
+		{query: "is:archived", task: archived, want: true},
+		{query: "is:archived", task: active, want: false},
+		{query: "-is:archived", task: active, want: true},
+		{query: "project:api is:archived", task: archived, want: true},
+	}
+	for _, c := range cases {
+		expr, err := filter.Parse(c.query)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", c.query, err)
+		}
+		if got := filter.Match(expr, c.task, nil, 0, settings); got != c.want {
+			t.Errorf("Match(%q) = %v, want %v", c.query, got, c.want)
+		}
+	}
+}
