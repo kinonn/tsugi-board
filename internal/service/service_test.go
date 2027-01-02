@@ -1172,3 +1172,96 @@ func TestStageHistoryAndDoingToDoneDuration(t *testing.T) {
 		t.Errorf("claimed stage_history = %+v, want todo, doing", claimDetail.StageHistory)
 	}
 }
+
+func TestDueDatesLifecycleFilterAndNextTaskOrdering(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := openService(t)
+	mustProject(t, svc, "Plan")
+
+	// Invalid dates are rejected on create and update.
+	if _, err := svc.CreateTask(ctx, service.CreateInput{
+		Project: "plan", Title: "bad date", DueDate: "2027-02-30",
+	}, "human"); err == nil {
+		t.Fatal("CreateTask accepted invalid due_date 2027-02-30")
+	}
+	if _, err := svc.CreateTask(ctx, service.CreateInput{
+		Project: "plan", Title: "bad format", DueDate: "2027-2-3",
+	}, "human"); err == nil {
+		t.Fatal("CreateTask accepted non-YYYY-MM-DD due_date")
+	}
+
+	late := mustCreate(t, svc, service.CreateInput{
+		Project: "plan", Title: "late", DueDate: "2027-02-10", Position: 1,
+	}, "human")
+	early := mustCreate(t, svc, service.CreateInput{
+		Project: "plan", Title: "early", DueDate: "2027-01-05", Position: 2,
+	}, "human")
+	undated := mustCreate(t, svc, service.CreateInput{
+		Project: "plan", Title: "undated", Position: 0,
+	}, "human")
+	if late.DueDate != "2027-02-10" || early.DueDate != "2027-01-05" || undated.DueDate != "" {
+		t.Fatalf("due_date projection late=%q early=%q undated=%q", late.DueDate, early.DueDate, undated.DueDate)
+	}
+
+	// Update sets, validates, and clears due_date.
+	raw := jsonMap(t, early)
+	if raw["due_date"] != "2027-01-05" {
+		t.Errorf("TaskOut due_date JSON = %v, want 2027-01-05", raw["due_date"])
+	}
+	noDue := jsonMap(t, undated)
+	if _, ok := noDue["due_date"]; ok {
+		t.Errorf("unset due_date must be omitted from TaskOut JSON: %v", noDue)
+	}
+	if _, err := svc.UpdateTask(ctx, service.TaskRef(late.Ref), service.Patch{DueDate: ptr("nope")}, nil, "human"); err == nil {
+		t.Fatal("UpdateTask accepted invalid due_date")
+	}
+	updated, err := svc.UpdateTask(ctx, service.TaskRef(late.Ref), service.Patch{DueDate: ptr("2027-02-01")}, nil, "human")
+	if err != nil || updated.DueDate != "2027-02-01" {
+		t.Fatalf("UpdateTask due_date = %q err=%v, want 2027-02-01", updated.DueDate, err)
+	}
+
+	// Filter due: comparison and has/no.
+	filtered, err := svc.ListTasks(ctx, "due:<2027-02-01", "")
+	if err != nil {
+		t.Fatalf("ListTasks due filter: %v", err)
+	}
+	if len(filtered) != 1 || filtered[0].Ref != early.Ref {
+		t.Fatalf("ListTasks due:<2027-02-01 = %+v, want only %s", filtered, early.Ref)
+	}
+	missing, err := svc.ListTasks(ctx, "no:due", "")
+	if err != nil {
+		t.Fatalf("ListTasks no:due: %v", err)
+	}
+	if len(missing) != 1 || missing[0].Ref != undated.Ref {
+		t.Fatalf("ListTasks no:due = %+v, want only %s", missing, undated.Ref)
+	}
+
+	// next_task ordering: priority, then earliest due date (undated last), then position.
+	first, err := svc.NextTask(ctx, "plan", "agent")
+	if err != nil || first == nil {
+		t.Fatalf("NextTask 1: task=%v err=%v", first, err)
+	}
+	if first.Ref != early.Ref {
+		t.Fatalf("NextTask 1 = %s, want earliest due %s", first.Ref, early.Ref)
+	}
+	second, err := svc.NextTask(ctx, "plan", "agent")
+	if err != nil || second == nil {
+		t.Fatalf("NextTask 2: task=%v err=%v", second, err)
+	}
+	if second.Ref != late.Ref {
+		t.Fatalf("NextTask 2 = %s, want dated %s before undated", second.Ref, late.Ref)
+	}
+	third, err := svc.NextTask(ctx, "plan", "agent")
+	if err != nil || third == nil {
+		t.Fatalf("NextTask 3: task=%v err=%v", third, err)
+	}
+	if third.Ref != undated.Ref {
+		t.Fatalf("NextTask 3 = %s, want undated %s last", third.Ref, undated.Ref)
+	}
+
+	// Clearing due_date removes it from JSON.
+	cleared, err := svc.UpdateTask(ctx, service.TaskRef(second.Ref), service.Patch{DueDate: ptr("")}, nil, "agent")
+	if err != nil || cleared.DueDate != "" {
+		t.Fatalf("clear due_date = %q err=%v", cleared.DueDate, err)
+	}
+}

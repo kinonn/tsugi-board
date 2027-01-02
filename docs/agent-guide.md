@@ -71,9 +71,10 @@ returns 404 while the REST API and web UI keep working.
   Column order is fixed in that enum order.
 - `priority` is `P0` (highest) through `P3`; unset sorts as `P2` while the
   Priority setting is enabled.
-- Optional payload fields (`description`, `tags`, `url`, `priority`,
-  `escalated`, `taken_by`, `waiting_on`, `waits_on`, comments count, image
-  count) are omitted when unset, disabled, or hidden by board settings.
+- Optional payload fields (`description`, `due_date`, `tags`, `url`,
+  `priority`, `escalated`, `taken_by`, `waiting_on`, `waits_on`, comments
+  count, image count) are omitted when unset, disabled, or hidden by board
+  settings. `due_date` is date-only `YYYY-MM-DD`; empty clears it.
 - `human: true` means human-owned: agents must leave that task alone;
   `next_task` skips it.
 - `waits_on` lists refs of tasks in the same project that block this task.
@@ -130,8 +131,9 @@ Eligibility:
   `done`, or `closed` when that column is enabled; `review` does not unblock).
 - Project is not archived, and the column/properties are enabled.
 
-Order: priority ascending (unset counts as `P2`; when Priority is off, order
-falls back to position), then position, then creation time, then global id.
+Order: priority ascending (unset counts as `P2`; when Priority is off the
+priority axis is skipped), then due date (earliest first, undated last), then
+position, then creation time, then global id.
 
 Claiming sets `status: "doing"` and `taken_by` to your MCP client name.
 
@@ -142,6 +144,7 @@ Arguments:
 - `project` (required): existing project slug.
 - `title` (required): non-empty title.
 - `description` (optional): Markdown.
+- `due_date` (optional): `YYYY-MM-DD` date-only.
 - `tags` (optional): array of strings.
 - `url` (optional): link string.
 - `priority` (optional): `"P0"`..`"P3"`.
@@ -156,10 +159,10 @@ values, archived projects, and cross-project `waits_on` refs are tool errors.
 
 Arguments: `{ "ref": string, ...patch, "comment"?: string }`.
 
-Mutable fields: `title`, `description`, `status`, `tags`, `url`, `human`,
-`priority` (empty string clears), `project` (target slug), `waits_on`
-(replacement array), `escalated`. Optional `comment` is saved in the same
-transaction.
+Mutable fields: `title`, `description`, `due_date` (YYYY-MM-DD, empty string
+clears), `status`, `tags`, `url`, `human`, `priority` (empty string clears),
+`project` (target slug), `waits_on` (replacement array), `escalated`. Optional
+`comment` is saved in the same transaction.
 
 Rules:
 
@@ -228,9 +231,10 @@ qualifier-looking string literally. Unknown qualifiers are plain text.
 | `id:` | global id, per-project number (scope with `project:`), or public form `api#12` |
 | `comments:`, `images:` | integer counts, with `=`, `<`, `<=`, `>`, `>=`, or `a..b` |
 | `created:`, `updated:` | `YYYY-MM-DD` (that calendar day, server timezone) or date comparisons/ranges |
+| `due:` | date-only due date: exact `YYYY-MM-DD`, comparisons with `<`, `<=`, `>`, `>=`, or `a..b`; undated tasks never match a due comparison |
 | `priority:` | `P0`..`P3` equality with `<`, `<=`, `>`, `>=`, or `a..b`; unset counts as `P2` |
 | `is:human`, `is:waiting`, `is:escalated` | boolean state |
-| `has:` / `no:` | presence over `description`, `priority`, `tags`, `url`, `comments`, `images` |
+| `has:` / `no:` | presence over `description`, `due`, `priority`, `tags`, `url`, `comments`, `images` |
 
 Examples:
 

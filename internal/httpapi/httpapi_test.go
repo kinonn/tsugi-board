@@ -952,3 +952,34 @@ func TestExportTasksAllIncludesHiddenColumns(t *testing.T) {
 		t.Fatalf("GET /api/tasks?all=true&project=other = %#v, want empty array", other.Tasks)
 	}
 }
+
+func TestDueDateViaREST(t *testing.T) {
+	env := newTestEnv(t)
+	env.createProject("Plan")
+
+	task := env.createTask(map[string]any{
+		"project": "plan", "title": "Dated", "due_date": "2027-04-05",
+	})
+	if task.DueDate != "2027-04-05" {
+		t.Fatalf("POST /api/tasks due_date = %q, want 2027-04-05", task.DueDate)
+	}
+	status, raw := env.do(http.MethodPatch, "/api/tasks/"+url.PathEscape(task.Ref), map[string]any{
+		"due_date": "2027-04-06",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("PATCH due_date status = %d body=%s", status, raw)
+	}
+	var patched service.TaskOut
+	if err := json.Unmarshal(raw, &patched); err != nil {
+		t.Fatalf("decode patch: %v", err)
+	}
+	if patched.DueDate != "2027-04-06" {
+		t.Fatalf("PATCH due_date = %q, want 2027-04-06", patched.DueDate)
+	}
+	status, raw = env.do(http.MethodPost, "/api/tasks", map[string]any{
+		"project": "plan", "title": "Bad", "due_date": "2027-04-31",
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("invalid due_date status = %d body=%s, want 400", status, raw)
+	}
+}

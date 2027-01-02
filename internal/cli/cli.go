@@ -538,6 +538,9 @@ func writeMarkdownTask(b *strings.Builder, t service.TaskOut, comments []service
 	if t.Priority != nil && strings.TrimSpace(*t.Priority) != "" {
 		fmt.Fprintf(b, "- Priority: %s\n", *t.Priority)
 	}
+	if t.DueDate != "" {
+		fmt.Fprintf(b, "- Due: %s\n", t.DueDate)
+	}
 	if len(t.Tags) > 0 {
 		fmt.Fprintf(b, "- Tags: %s\n", strings.Join(t.Tags, ", "))
 	}

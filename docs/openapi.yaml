@@ -660,6 +660,10 @@ components:
           type: string
         description:
           type: string
+        due_date:
+          type: string
+          format: date
+          description: Date-only YYYY-MM-DD due date (omitted when unset).
         status:
           type: string
           enum: [backlog, todo, doing, review, done, closed]
@@ -780,6 +784,10 @@ components:
           type: string
         description:
           type: string
+        due_date:
+          type: string
+          format: date
+          description: Optional date-only YYYY-MM-DD due date.
         tags:
           type: array
           items:
@@ -812,6 +820,10 @@ components:
           type: string
         description:
           type: string
+        due_date:
+          type: string
+          format: date
+          description: Date-only YYYY-MM-DD due date, or empty string to clear.
         status:
           type: string
           enum: [backlog, todo, doing, review, done, closed]

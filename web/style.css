@@ -811,6 +811,26 @@ textarea:focus {
   color: var(--ok);
 }
 
+.badge-due {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
+.badge-due-today {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.badge-due.badge-overdue {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-color: transparent;
+  font-weight: 600;
+}
+
 .tag-chip {
   display: inline-flex;
   align-items: center;
@@ -960,6 +980,7 @@ body.band-selecting {
 
 .panel-field input[type="text"],
 .panel-field input[type="url"],
+.panel-field input[type="date"],
 .panel-field select,
 .panel-field textarea,
 .comment-add textarea {
@@ -973,7 +994,7 @@ body.band-selecting {
 
 .panel-row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   gap: 10px;
 }
 

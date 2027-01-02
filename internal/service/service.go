@@ -51,6 +51,7 @@ type TaskOut struct {
 	Ref                string           `json:"ref"`
 	Title              string           `json:"title"`
 	Description        string           `json:"description,omitempty"`
+	DueDate            string           `json:"due_date,omitempty"`
 	Status             store.TaskStatus `json:"status"`
 	Tags               []string         `json:"tags,omitempty"`
 	URL                string           `json:"url,omitempty"`
@@ -90,6 +91,7 @@ type CreateInput struct {
 	Project     string           `json:"project"`
 	Title       string           `json:"title"`
 	Description string           `json:"description,omitempty"`
+	DueDate     string           `json:"due_date,omitempty"`
 	Tags        []string         `json:"tags,omitempty"`
 	URL         string           `json:"url,omitempty"`
 	Priority    *string          `json:"priority,omitempty"`
@@ -105,6 +107,7 @@ type CreateInput struct {
 type Patch struct {
 	Title       *string           `json:"title,omitempty"`
 	Description *string           `json:"description,omitempty"`
+	DueDate     *string           `json:"due_date,omitempty"`
 	Status      *store.TaskStatus `json:"status,omitempty"`
 	Tags        *[]string         `json:"tags,omitempty"`
 	URL         *string           `json:"url,omitempty"`
@@ -206,6 +209,7 @@ func Project(t store.TaskView, comments []store.Comment, settings store.Settings
 		UpdatedAt: t.UpdatedAt,
 	}
 	out.DoingStartedAt, out.DoneAt, out.DoingToDoneSeconds = stageTiming(t.StageHistory, t.Status)
+	out.DueDate = t.DueDate
 	if !hiddenProperty(settings, "description") {
 		out.Description = t.Description
 	}
@@ -259,6 +263,33 @@ func checkStatusEnabled(status store.TaskStatus, settings store.Settings) error 
 		return fmt.Errorf("%w: closed column is disabled", ErrValidation)
 	}
 	return nil
+}
+
+// normalizeDueDate validates the date-only YYYY-MM-DD format; empty clears.
+func normalizeDueDate(in string) (string, error) {
+	v := strings.TrimSpace(in)
+	if v == "" {
+		return "", nil
+	}
+	t, err := time.Parse("2006-01-02", v)
+	if err != nil || t.Format("2006-01-02") != v {
+		return "", fmt.Errorf("%w: invalid due_date %q (want YYYY-MM-DD)", ErrValidation, in)
+	}
+	return v, nil
+}
+
+// dueBefore orders dated tasks ascending with undated tasks last.
+func dueBefore(a, b string) bool {
+	if a == b {
+		return false
+	}
+	if a == "" {
+		return false
+	}
+	if b == "" {
+		return true
+	}
+	return a < b
 }
 
 func normalizePriority(in string) (*string, error) {
@@ -457,6 +488,10 @@ func (s *Service) CreateTask(ctx context.Context, in CreateInput, caller string)
 			return fmt.Errorf("%w: project is archived", ErrValidation)
 		}
 
+		dueDate, err := normalizeDueDate(in.DueDate)
+		if err != nil {
+			return err
+		}
 		status := in.Status
 		if status == "" {
 			status = store.StatusTodo
@@ -513,6 +548,7 @@ func (s *Service) CreateTask(ctx context.Context, in CreateInput, caller string)
 			ProjectID:   project.ID,
 			Title:       in.Title,
 			Description: in.Description,
+			DueDate:     dueDate,
 			URL:         in.URL,
 			Status:      status,
 			Tags:        append([]string{}, in.Tags...),
@@ -1041,6 +1077,9 @@ func (s *Service) NextTask(ctx context.Context, project string, caller string) (
 					return ra < rb
 				}
 			}
+			if a.DueDate != b.DueDate {
+				return dueBefore(a.DueDate, b.DueDate)
+			}
 			if a.Position != b.Position {
 				return a.Position < b.Position
 			}
@@ -1118,8 +1157,8 @@ func (s *Service) UpdateTask(ctx context.Context, ref TaskRef, patch Patch, comm
 			return TaskOut{}, fmt.Errorf("%w: comment exceeds %d bytes", ErrValidation, maxCommentBytes)
 		}
 	}
-	hasPatch := patch.Title != nil || patch.Description != nil || patch.Status != nil ||
-		patch.Tags != nil || patch.URL != nil || patch.Human != nil ||
+	hasPatch := patch.Title != nil || patch.Description != nil || patch.DueDate != nil ||
+		patch.Status != nil || patch.Tags != nil || patch.URL != nil || patch.Human != nil ||
 		patch.Priority != nil || patch.Project != nil || patch.WaitsOn != nil ||
 		patch.Escalated != nil
 	if !hasPatch && comment == nil {
@@ -1162,6 +1201,13 @@ func (s *Service) UpdateTask(ctx context.Context, ref TaskRef, patch Patch, comm
 		}
 		if patch.Description != nil {
 			newTask.Description = *patch.Description
+		}
+		if patch.DueDate != nil {
+			dueDate, err := normalizeDueDate(*patch.DueDate)
+			if err != nil {
+				return err
+			}
+			newTask.DueDate = dueDate
 		}
 		if patch.URL != nil {
 			newTask.URL = *patch.URL
