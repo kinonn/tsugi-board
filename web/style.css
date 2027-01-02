@@ -817,6 +817,20 @@ textarea:focus {
   border: 1px solid var(--border);
 }
 
+.badge-archived {
+  background: var(--panel-2);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+.panel-banner {
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 12px;
+}
+
 .badge-due-today {
   background: var(--warn-soft);
   color: var(--warn);

@@ -383,6 +383,8 @@ func isMatch(value string, t store.TaskView, unresolved []map[int64]bool) bool {
 		return t.Escalated
 	case "waiting":
 		return isWaiting(t, unresolved)
+	case "archived":
+		return !t.ArchivedAt.IsZero()
 	default:
 		return false
 	}

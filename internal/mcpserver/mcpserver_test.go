@@ -492,3 +492,39 @@ func TestDueDateAddUpdateAndFilterViaMCP(t *testing.T) {
 		t.Fatalf("cleared due_date = %q, want empty", cleared.DueDate)
 	}
 }
+
+func TestTaskArchiveViaMCP(t *testing.T) {
+	env := newTestEnv(t, "claude-code")
+	env.createProject("API")
+	var added service.TaskOut
+	env.callOK("add_task", map[string]any{"project": "api", "title": "Archivable"}, &added)
+
+	var archived service.TaskOut
+	env.callOK("update_task", map[string]any{"ref": added.Ref, "archived": true}, &archived)
+	if archived.ArchivedAt == nil {
+		t.Fatalf("update_task archived missing archived_at: %+v", archived)
+	}
+	var listed struct {
+		Tasks []service.TaskOut `json:"tasks"`
+	}
+	env.callOK("list_tasks", map[string]any{"project": "api"}, &listed)
+	if len(listed.Tasks) != 0 {
+		t.Fatalf("default list_tasks included archived task: %+v", listed.Tasks)
+	}
+	env.callOK("list_tasks", map[string]any{"project": "api", "filter": "is:archived"}, &listed)
+	if len(listed.Tasks) != 1 || listed.Tasks[0].Ref != added.Ref {
+		t.Fatalf("list_tasks is:archived = %+v, want %s", listed.Tasks, added.Ref)
+	}
+	var detail struct {
+		Task service.TaskOut `json:"task"`
+	}
+	env.callOK("get_task", map[string]any{"ref": added.Ref}, &detail)
+	if detail.Task.ArchivedAt == nil {
+		t.Fatalf("get_task archived task missing archived_at: %+v", detail.Task)
+	}
+	var restored service.TaskOut
+	env.callOK("update_task", map[string]any{"ref": added.Ref, "archived": false}, &restored)
+	if restored.ArchivedAt != nil {
+		t.Fatalf("restored task still has archived_at: %+v", restored)
+	}
+}

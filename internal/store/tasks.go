@@ -12,7 +12,7 @@ import (
 const taskSelect = `
 SELECT t.id, t.project_id, p.slug, t.number, t.title, t.description, t.due_date, t.url,
        t.taken_by, t.status, t.tags, t.human, t.escalated, t.priority,
-       t.position, t.created_at, t.updated_at,
+       t.position, t.archived_at, t.created_at, t.updated_at,
        (SELECT COUNT(1) FROM comments c WHERE c.task_id = t.id),
        (SELECT COUNT(1) FROM images i WHERE i.task_id = t.id)
 FROM tasks t
@@ -47,13 +47,14 @@ func scanTaskView(sc rowScanner) (TaskView, error) {
 		statusStr, tagsRaw     string
 		humanInt, escalatedInt int64
 		priority               sql.NullString
+		archivedStr            string
 		createdStr, updStr     string
 	)
 	if err := sc.Scan(
 		&tv.Task.ID, &tv.Task.ProjectID, &slug, &tv.Task.Number,
 		&tv.Task.Title, &tv.Task.Description, &tv.Task.DueDate, &tv.Task.URL, &tv.Task.TakenBy,
 		&statusStr, &tagsRaw, &humanInt, &escalatedInt, &priority,
-		&tv.Task.Position, &createdStr, &updStr,
+		&tv.Task.Position, &archivedStr, &createdStr, &updStr,
 		&tv.CommentCount, &tv.ImageCount,
 	); err != nil {
 		return TaskView{}, err
@@ -71,6 +72,11 @@ func scanTaskView(sc rowScanner) (TaskView, error) {
 	if priority.Valid {
 		v := priority.String
 		tv.Task.Priority = &v
+	}
+	if archivedStr != "" {
+		if tv.Task.ArchivedAt, err = parseDBTime(archivedStr); err != nil {
+			return TaskView{}, fmt.Errorf("store: parse task archived_at: %w", err)
+		}
 	}
 	if tv.Task.CreatedAt, err = parseDBTime(createdStr); err != nil {
 		return TaskView{}, fmt.Errorf("store: parse task created_at: %w", err)
@@ -234,14 +240,18 @@ func (s *Store) CreateTaskTx(ctx context.Context, tx *sql.Tx, t Task) (Task, err
 	if t.Priority != nil {
 		priority = sql.NullString{String: *t.Priority, Valid: true}
 	}
+	archivedAt := ""
+	if !t.ArchivedAt.IsZero() {
+		archivedAt = dbTime(t.ArchivedAt)
+	}
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO tasks(
 			project_id, number, title, description, due_date, url, taken_by, status,
-			tags, human, escalated, priority, position, created_at, updated_at
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			tags, human, escalated, priority, position, archived_at, created_at, updated_at
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ProjectID, t.Number, t.Title, t.Description, t.DueDate, t.URL, t.TakenBy,
 		string(t.Status), encodeTags(t.Tags), boolToInt(t.Human), boolToInt(t.Escalated),
-		priority, t.Position, dbTime(t.CreatedAt), dbTime(t.UpdatedAt),
+		priority, t.Position, archivedAt, dbTime(t.CreatedAt), dbTime(t.UpdatedAt),
 	)
 	if err != nil {
 		return Task{}, err
@@ -457,15 +467,19 @@ func updateTaskRowTx(ctx context.Context, tx *sql.Tx, t Task) error {
 	if t.Priority != nil {
 		priority = sql.NullString{String: *t.Priority, Valid: true}
 	}
+	archivedAt := ""
+	if !t.ArchivedAt.IsZero() {
+		archivedAt = dbTime(t.ArchivedAt)
+	}
 	res, err := tx.ExecContext(ctx,
 		`UPDATE tasks SET
 			project_id = ?, number = ?, title = ?, description = ?, due_date = ?, url = ?,
 			taken_by = ?, status = ?, tags = ?, human = ?, escalated = ?,
-			priority = ?, position = ?, updated_at = ?
+			priority = ?, position = ?, archived_at = ?, updated_at = ?
 		 WHERE id = ?`,
 		t.ProjectID, t.Number, t.Title, t.Description, t.DueDate, t.URL, t.TakenBy,
 		string(t.Status), encodeTags(t.Tags), boolToInt(t.Human), boolToInt(t.Escalated),
-		priority, t.Position, dbTime(t.UpdatedAt), t.ID,
+		priority, t.Position, archivedAt, dbTime(t.UpdatedAt), t.ID,
 	)
 	if err != nil {
 		return err

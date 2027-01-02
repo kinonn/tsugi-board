@@ -28,6 +28,7 @@ Status values: **Implemented**, **Deferred**, **Diverged**, **Not-applicable**.
 | 5.3 | List view with sorting and grouping by status/priority | Implemented | Web UI |
 | 5.3 | Mobile-friendly layout: drawer sidebar, wrapping topbar, full-screen task panel, scrollable board/list | Implemented | Responsive CSS + sidebar drawer toggle |
 | 5.3 | Stage timing history (created + each status move) and list Duration column (Doing→Done) | Implemented | Durable `task_stage_history`; `TaskOut` adds `doing_started_at`, `done_at`, `doing_to_done_seconds`; `TaskDetail` adds `stage_history` |
+| 5.3 | Task archive/restore (`archived` patch, `archived_at`, `is:archived` filter, Archived toggle/panel action) | Implemented | Hidden from board/list/search/next_task/open_count by default; direct fetch works; exports include archived; archived blockers resolve waits while preserving edges |
 | 5.3 | Human-only filter toggle; filter/search box and keyboard shortcuts | Implemented | Per spec §5.3 |
 | 5.3 | Settings page: column/priority toggles, hidden properties, theme, EN/ZH language, retention, what's-new | Implemented | PWA/notification and editor settings excepted below |
 | 5.3 | Escalated, waiting, and taken_by badges; footer trust notice | Implemented | No-auth warning stated in UI |

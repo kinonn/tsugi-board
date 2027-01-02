@@ -1265,3 +1265,184 @@ func TestDueDatesLifecycleFilterAndNextTaskOrdering(t *testing.T) {
 		t.Fatalf("clear due_date = %q err=%v", cleared.DueDate, err)
 	}
 }
+
+func TestTaskArchiveVisibilityRestoreAndClaims(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := openService(t)
+	mustProject(t, svc, "Archive")
+
+	active := mustCreate(t, svc, service.CreateInput{
+		Project: "archive", Title: "active", Position: 1,
+	}, "human")
+	archived := mustCreate(t, svc, service.CreateInput{
+		Project: "archive", Title: "archived", Position: 0, Priority: ptr("P0"),
+	}, "human")
+
+	// Archiving sets archived_at and clears taken_by.
+	doing, err := svc.UpdateTask(ctx, service.TaskRef(archived.Ref), service.Patch{Status: ptr(store.StatusDoing)}, nil, "alice")
+	if err != nil || doing.TakenBy != "alice" {
+		t.Fatalf("move to doing = %+v err=%v", doing, err)
+	}
+	out, err := svc.UpdateTask(ctx, service.TaskRef(archived.Ref), service.Patch{Archived: ptr(true)}, nil, "human")
+	if err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+	if out.ArchivedAt == nil {
+		t.Fatalf("archived task missing archived_at: %+v", out)
+	}
+	if out.TakenBy != "" {
+		t.Fatalf("archiving left taken_by = %q, want empty", out.TakenBy)
+	}
+
+	// Direct fetch still works.
+	got, _, err := svc.GetTask(ctx, service.TaskRef(archived.Ref))
+	if err != nil || got.ArchivedAt == nil {
+		t.Fatalf("GetTask archived = %+v err=%v", got, err)
+	}
+
+	// Default board/list/next_task exclude archived tasks.
+	board, err := svc.Board(ctx, "archive", "", true)
+	if err != nil {
+		t.Fatalf("Board: %v", err)
+	}
+	for _, items := range board {
+		for _, item := range items {
+			if item.Ref == archived.Ref {
+				t.Fatalf("default board included archived task: %+v", item)
+			}
+		}
+	}
+	listed, err := svc.ListTasks(ctx, "", "archive")
+	if err != nil {
+		t.Fatalf("ListTasks: %v", err)
+	}
+	if len(listed) != 1 || listed[0].Ref != active.Ref {
+		t.Fatalf("default ListTasks = %+v, want only %s", listed, active.Ref)
+	}
+
+	// Explicit is:archived filter opts archived tasks in for list and board.
+	listedArchived, err := svc.ListTasks(ctx, "is:archived", "archive")
+	if err != nil {
+		t.Fatalf("ListTasks is:archived: %v", err)
+	}
+	if len(listedArchived) != 1 || listedArchived[0].Ref != archived.Ref {
+		t.Fatalf("ListTasks is:archived = %+v, want only %s", listedArchived, archived.Ref)
+	}
+	boardArchived, err := svc.Board(ctx, "archive", "is:archived", true)
+	if err != nil {
+		t.Fatalf("Board is:archived: %v", err)
+	}
+	found := false
+	for _, items := range boardArchived {
+		for _, item := range items {
+			if item.Ref == archived.Ref {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("Board is:archived did not include %s", archived.Ref)
+	}
+
+	// next_task skips archived tasks (even a P0 one at position 0).
+	next, err := svc.NextTask(ctx, "archive", "agent")
+	if err != nil || next == nil || next.Ref != active.Ref {
+		t.Fatalf("NextTask = %+v err=%v, want %s", next, err, active.Ref)
+	}
+	if _, err := svc.NextTask(ctx, "archive", "agent"); !errors.Is(err, service.ErrNoTask) {
+		t.Fatalf("NextTask with only archived left err = %v, want ErrNoTask", err)
+	}
+
+	// Restore clears archived_at and makes the task visible again.
+	restored, err := svc.UpdateTask(ctx, service.TaskRef(archived.Ref), service.Patch{Archived: ptr(false)}, nil, "human")
+	if err != nil || restored.ArchivedAt != nil {
+		t.Fatalf("restore = %+v err=%v", restored, err)
+	}
+	listed, err = svc.ListTasks(ctx, "", "archive")
+	if err != nil {
+		t.Fatalf("ListTasks after restore: %v", err)
+	}
+	if len(listed) != 2 {
+		t.Fatalf("ListTasks after restore len = %d, want 2", len(listed))
+	}
+}
+
+func TestArchivedBlockerResolvesWaits(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := openService(t)
+	mustProject(t, svc, "Wait")
+
+	blocker := mustCreate(t, svc, service.CreateInput{
+		Project: "wait", Title: "blocker", Human: true,
+	}, "human")
+	dependent := mustCreate(t, svc, service.CreateInput{
+		Project: "wait", Title: "dependent", WaitsOn: []string{blocker.Ref},
+	}, "human")
+
+	waiting, err := svc.ListTasks(ctx, "is:waiting", "wait")
+	if err != nil || len(waiting) != 1 || waiting[0].Ref != dependent.Ref {
+		t.Fatalf("is:waiting before archive = %+v err=%v", waiting, err)
+	}
+	if _, err := svc.UpdateTask(ctx, service.TaskRef(blocker.Ref), service.Patch{Archived: ptr(true)}, nil, "human"); err != nil {
+		t.Fatalf("archive blocker: %v", err)
+	}
+	waiting, err = svc.ListTasks(ctx, "is:waiting", "wait")
+	if err != nil || len(waiting) != 0 {
+		t.Fatalf("is:waiting after archiving blocker = %+v err=%v, want empty", waiting, err)
+	}
+	next, err := svc.NextTask(ctx, "wait", "agent")
+	if err != nil || next == nil || next.Ref != dependent.Ref {
+		t.Fatalf("NextTask after archiving blocker = %+v err=%v, want %s", next, err, dependent.Ref)
+	}
+	// Restoring the blocker re-blocks the dependent (edge preserved).
+	if _, err := svc.UpdateTask(ctx, service.TaskRef(blocker.Ref), service.Patch{Archived: ptr(false)}, nil, "human"); err != nil {
+		t.Fatalf("restore blocker: %v", err)
+	}
+	if _, err := svc.UpdateTask(ctx, service.TaskRef(dependent.Ref), service.Patch{Status: ptr(store.StatusTodo)}, nil, "human"); err != nil {
+		t.Fatalf("reset dependent: %v", err)
+	}
+	waiting, err = svc.ListTasks(ctx, "is:waiting", "wait")
+	if err != nil || len(waiting) != 1 || waiting[0].Ref != dependent.Ref {
+		t.Fatalf("is:waiting after restore = %+v err=%v, want %s", waiting, err, dependent.Ref)
+	}
+	if _, err := svc.NextTask(ctx, "wait", "agent"); !errors.Is(err, service.ErrNoTask) {
+		t.Fatalf("NextTask with restored blocker err = %v, want ErrNoTask", err)
+	}
+}
+
+func TestArchiveOpenCountsAndProjectSummary(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := openService(t)
+	mustProject(t, svc, "Counts")
+	hidden := mustProject(t, svc, "Gone")
+	task := mustCreate(t, svc, service.CreateInput{Project: "counts", Title: "archived"}, "human")
+	if _, err := svc.UpdateTask(ctx, service.TaskRef(task.Ref), service.Patch{Archived: ptr(true)}, nil, "human"); err != nil {
+		t.Fatalf("archive task: %v", err)
+	}
+	goneTask := mustCreate(t, svc, service.CreateInput{Project: "gone", Title: "archived"}, "human")
+	if _, err := svc.UpdateTask(ctx, service.TaskRef(goneTask.Ref), service.Patch{Archived: ptr(true)}, nil, "human"); err != nil {
+		t.Fatalf("archive gone task: %v", err)
+	}
+	if _, err := svc.ArchiveProject(ctx, hidden.Slug); err != nil {
+		t.Fatalf("ArchiveProject: %v", err)
+	}
+	summaries, err := svc.ListProjectsSummary(ctx)
+	if err != nil {
+		t.Fatalf("ListProjectsSummary: %v", err)
+	}
+	foundCounts := false
+	for _, s := range summaries {
+		if s.Slug == "gone" {
+			t.Fatalf("archived project with only archived tasks still listed: %+v", summaries)
+		}
+		if s.Slug == "counts" {
+			foundCounts = true
+			if s.OpenCount != 0 {
+				t.Fatalf("open_count = %d, want 0 for archived task", s.OpenCount)
+			}
+		}
+	}
+	if !foundCounts {
+		t.Fatalf("active project missing from summaries: %+v", summaries)
+	}
+}

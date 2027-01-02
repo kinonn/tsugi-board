@@ -550,6 +550,9 @@ func writeMarkdownTask(b *strings.Builder, t service.TaskOut, comments []service
 	if t.Escalated {
 		b.WriteString("- Escalated: yes\n")
 	}
+	if t.ArchivedAt != nil {
+		b.WriteString("- Archived: yes\n")
+	}
 	if t.TakenBy != "" {
 		fmt.Fprintf(b, "- Taken by: %s\n", t.TakenBy)
 	}

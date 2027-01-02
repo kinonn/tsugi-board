@@ -714,6 +714,10 @@ components:
           type: integer
           format: int64
           description: Seconds from the Doing entry to Done for tasks currently in done.
+        archived_at:
+          type: string
+          format: date-time
+          description: Present only for archived tasks (omitted when active).
 
     TaskDetail:
       type: object
@@ -848,6 +852,9 @@ components:
           description: Replaces the full waits_on set.
         escalated:
           type: boolean
+        archived:
+          type: boolean
+          description: True archives the task; false restores it. Archived tasks are hidden by default unless a filter contains `is:archived`.
         comment:
           type: string
           description: Optional atomic handoff comment (max 16384 bytes, non-empty if present).

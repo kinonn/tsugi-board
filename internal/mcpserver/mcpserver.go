@@ -23,7 +23,7 @@ const handoffGuidance = "Handoff comments should use the shape: Completed / Rema
 	"To hand back to an agent queue, set status to \"todo\" with a comment explaining how to resume."
 
 const updateTaskDescription = "Atomically apply a partial task update and/or append a comment. " +
-	"Mutable fields: title, description, due_date, status, tags, url, human, priority, project, waits_on, escalated. " +
+	"Mutable fields: title, description, due_date, status, tags, url, human, priority, project, waits_on, escalated, archived. " +
 	"A comment may be supplied alone or alongside mutations and is saved in the same transaction as the update; " +
 	"at least one mutation or a comment is required, and any refusal saves nothing. " +
 	handoffGuidance
@@ -95,7 +95,8 @@ func registerTools(s *mcp.Server, svc *service.Service) {
 		Name: "list_tasks",
 		Description: "List tasks, optionally scoped to a project and filtered with the shared filter grammar. " +
 			"Done and closed tasks are excluded unless the filter explicitly asks for them " +
-			"(status:done, status:closed, or status:all). Hidden columns and properties are omitted.",
+			"(status:done, status:closed, or status:all). Archived tasks are excluded unless the filter contains is:archived. " +
+			"Hidden columns and properties are omitted.",
 		InputSchema: schema(map[string]any{
 			"project": strProp("Project slug (optional)."),
 			"filter":  strProp("Filter expression in the shared grammar (optional)."),
@@ -263,6 +264,7 @@ func registerTools(s *mcp.Server, svc *service.Service) {
 			"project":     strProp("Optional target project slug."),
 			"waits_on":    strArrayProp("Optional replacement waits_on refs."),
 			"escalated":   boolProp("Whether the task is escalated to a human."),
+			"archived":    boolProp("True archives the task (hidden from board/search/default lists); false restores it."),
 			"comment":     strProp("Optional comment saved atomically with the update (max 16 KiB, non-empty when present)."),
 		}, "ref"),
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -279,6 +281,7 @@ func registerTools(s *mcp.Server, svc *service.Service) {
 			Project     *string           `json:"project"`
 			WaitsOn     *[]string         `json:"waits_on"`
 			Escalated   *bool             `json:"escalated"`
+			Archived    *bool             `json:"archived"`
 			Comment     *string           `json:"comment"`
 		}
 		if err := decodeArgs(req, &in); err != nil {
@@ -296,6 +299,7 @@ func registerTools(s *mcp.Server, svc *service.Service) {
 			Project:     in.Project,
 			WaitsOn:     in.WaitsOn,
 			Escalated:   in.Escalated,
+			Archived:    in.Archived,
 		}, in.Comment, clientName(req))
 		if err != nil {
 			return toolError(err.Error()), nil
