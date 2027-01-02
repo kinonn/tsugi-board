@@ -201,6 +201,17 @@ const I18N = {
     daysAgo: '{n}d ago',
     takenBy: 'taken by',
     loading: 'Loading…',
+    home: 'Home',
+    homeNeedsYou: 'Needs you',
+    homeInProgress: 'In progress',
+    homeBlocked: 'Blocked',
+    homeOverdue: 'Overdue',
+    homeDueWeek: 'Due this week',
+    homeNeedsAttention: 'Needs attention',
+    homeUpcoming: 'Upcoming',
+    homeOther: 'Other open work',
+    homeEmpty: 'Nothing open. Enjoy the quiet.',
+    homeEmptyFiltered: 'No open tasks match this filter.',
   },
   zh: {
     projects: '项目',
@@ -375,6 +386,17 @@ const I18N = {
     daysAgo: '{n} 天前',
     takenBy: '领取者',
     loading: '加载中…',
+    home: '主页',
+    homeNeedsYou: '需要你',
+    homeInProgress: '进行中',
+    homeBlocked: '已阻塞',
+    homeOverdue: '已逾期',
+    homeDueWeek: '本周到期',
+    homeNeedsAttention: '需要关注',
+    homeUpcoming: '即将到期',
+    homeOther: '其他待办',
+    homeEmpty: '没有待办任务。',
+    homeEmptyFiltered: '没有匹配筛选的待办任务。',
   },
 };
 
@@ -395,6 +417,7 @@ const state = {
   activeProject: null,
   view: 'board',
   boardTasks: [],
+  homeTasks: [],
   filterQuery: '',
   humanOnly: false,
   archivedOnly: false,
@@ -544,6 +567,10 @@ function ensureActiveProject() {
     next = saved;
   }
   if (!next) {
+    if (state.view === 'home') {
+      state.activeProject = null;
+      return prev !== null;
+    }
     const open = state.projects.find((p) => !p.archived);
     next = open ? open.slug : (state.projects[0] ? state.projects[0].slug : null);
   }
@@ -954,9 +981,10 @@ function applyI18n() {
 
 /* ---- Task maps and waiting helper ---- */
 
-function buildTaskRefMap() {
+function buildTaskRefMap(tasks) {
   const map = new Map();
-  for (const task of state.boardTasks) {
+  const list = Array.isArray(tasks) ? tasks : state.boardTasks;
+  for (const task of list) {
     if (task && task.ref) map.set(String(task.ref).toLowerCase(), task);
   }
   if (state.panel.detail && state.panel.detail.task && state.panel.detail.task.ref) {
@@ -985,6 +1013,8 @@ function renderSidebar() {
   const archivedList = $('archived-list');
   const archivedWrap = $('archived-wrap');
   if (!projectList || !archivedList || !archivedWrap) return;
+  const homeBtn = $('sidebar-home');
+  if (homeBtn) homeBtn.classList.toggle('active', state.view === 'home');
   const active = state.projects.filter((p) => !p.archived);
   const archived = state.projects.filter((p) => p.archived);
   projectList.innerHTML = active.length
@@ -995,7 +1025,7 @@ function renderSidebar() {
 }
 
 function projectItemHTML(project, draggable) {
-  const isActive = project.slug === state.activeProject;
+  const isActive = state.view !== 'home' && project.slug === state.activeProject;
   return `<li class="project-item${isActive ? ' active' : ''}${project.archived ? ' archived' : ''}" data-slug="${escapeAttr(project.slug)}"${draggable ? ' draggable="true"' : ''}>
     ${draggable ? '<span class="drag-handle" aria-hidden="true">⋮⋮</span>' : ''}
     <button type="button" class="project-select" data-slug="${escapeAttr(project.slug)}">
@@ -1007,21 +1037,33 @@ function projectItemHTML(project, draggable) {
 }
 
 function renderTopbar() {
+  const isHome = state.view === 'home';
   const label = $('active-project-label');
   if (label) {
-    const project = activeProjectObj();
-    if (project) {
-      label.innerHTML = `${escapeHTML(project.name)}${project.archived ? ` <span class="badge badge-human">${escapeHTML(t('archived'))}</span>` : ''}`;
-      label.title = project.slug;
-    } else {
-      label.textContent = t('selectProject');
+    if (isHome) {
+      label.textContent = t('home');
       label.title = '';
+    } else {
+      const project = activeProjectObj();
+      if (project) {
+        label.innerHTML = `${escapeHTML(project.name)}${project.archived ? ` <span class="badge badge-human">${escapeHTML(t('archived'))}</span>` : ''}`;
+        label.title = project.slug;
+      } else {
+        label.textContent = t('selectProject');
+        label.title = '';
+      }
     }
   }
   const boardBtn = $('view-board-btn');
   const listBtn = $('view-list-btn');
   if (boardBtn) boardBtn.classList.toggle('active', state.view === 'board');
   if (listBtn) listBtn.classList.toggle('active', state.view === 'list');
+  const viewToggle = document.querySelector('.view-toggle');
+  if (viewToggle) viewToggle.classList.toggle('hidden', isHome);
+  const newTaskBtn = $('new-task-btn');
+  if (newTaskBtn) newTaskBtn.classList.toggle('hidden', isHome);
+  const archivedLabel = document.querySelector('.archived-only-toggle');
+  if (archivedLabel) archivedLabel.classList.toggle('hidden', isHome);
   const humanToggle = $('human-only-toggle');
   if (humanToggle) humanToggle.checked = state.humanOnly;
   const archivedToggle = $('archived-only-toggle');
@@ -1031,7 +1073,7 @@ function renderTopbar() {
 }
 
 function updateSidebarActive(activeId) {
-  for (const id of ['sidebar-settings', 'sidebar-whats-new', 'sidebar-about']) {
+  for (const id of ['sidebar-home', 'sidebar-settings', 'sidebar-whats-new', 'sidebar-about']) {
     const el = $(id);
     if (el) el.classList.toggle('active', id === activeId);
   }
@@ -1053,7 +1095,7 @@ async function loadProjects() {
     const changed = ensureActiveProject();
     renderSidebar();
     renderTopbar();
-    if (changed) await loadBoard();
+    if (changed && state.view !== 'home') await loadBoard();
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -1068,13 +1110,14 @@ async function selectProject(slug) {
     state.selectionAnchor = null;
     state.quickAdd = null;
     if (state.panel.open) closePanel();
-    if (state.view === 'settings') setView('board');
+    if (state.view === 'settings' || state.view === 'home') setView('board');
     renderSidebar();
     renderTopbar();
     renderBulkBar();
     await loadBoard();
-  } else if (state.view === 'settings') {
+  } else if (state.view === 'settings' || state.view === 'home') {
     setView('board');
+    await loadBoard();
   }
   closeSidebar();
 }
@@ -1122,7 +1165,8 @@ async function archiveOrRestoreProject(slug, action) {
     await api(`/api/projects/${encodeURIComponent(slug)}/${action}`, { method: 'POST' });
     showToast(t(action === 'archive' ? 'projectArchived' : 'projectRestored'), 'ok');
     await loadProjects();
-    if (state.activeProject === slug) await loadBoard();
+    if (state.view === 'home') await loadHome();
+    else if (state.activeProject === slug) await loadBoard();
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -2379,7 +2423,7 @@ async function savePanel(opts) {
     state.panel.dirty = false;
     if (opts.close) {
       closePanel();
-      await loadBoard();
+      await refreshAfterTaskChange();
       if (opts.toast) showToast(opts.toast, 'ok');
       return true;
     }
@@ -2387,7 +2431,7 @@ async function savePanel(opts) {
       state.panel.ref = out.ref;
       state.panel.taskId = out.id;
       await reloadPanelDetail(true);
-      await loadBoard();
+      await refreshAfterTaskChange();
       if (opts.toast) showToast(opts.toast, 'ok');
       return true;
     }
@@ -2441,7 +2485,7 @@ async function togglePanelArchive() {
     await api('/api/tasks/' + encodeURIComponent(state.panel.ref), { method: 'PATCH', body: Object.assign({ force: true }, patch) });
     state.panel.dirty = false;
     await reloadPanelDetail(true);
-    await loadBoard();
+    await refreshAfterTaskChange();
     showToast(t(archive ? 'taskArchived' : 'taskRestored'), 'ok');
   } catch (err) {
     showPanelError(err.message);
@@ -2458,7 +2502,7 @@ async function releasePanelClaim() {
       body: { force: true, agent: 'human' },
     });
     await reloadPanelDetail(true);
-    await loadBoard();
+    await refreshAfterTaskChange();
     showToast(t('claimReleased'), 'ok');
   } catch (err) {
     showPanelError(err.message);
@@ -2477,7 +2521,7 @@ async function deletePanelTask() {
     closePanel();
     if (id != null) state.selectedIds.delete(id);
     renderBulkBar();
-    await loadBoard();
+    await refreshAfterTaskChange();
     showToast(t('taskDeleted'), 'ok');
   } catch (err) {
     showPanelError(err.message);
@@ -2513,7 +2557,7 @@ async function addCommentFromPanel() {
       renderCommentsList(state.panel.detail.comments);
     }
     showToast(t('commentAdded'), 'ok');
-    await loadBoard();
+    await refreshAfterTaskChange();
   } catch (err) {
     showPanelError(err.message);
     showToast(err.message, 'error');
@@ -2834,19 +2878,210 @@ async function openSearchResult(index) {
   await openTaskPanel(task.ref);
 }
 
+/* ---- Cross-project Home ---- */
+
+let homeRequestSeq = 0;
+
+function homeDateLimit(days) {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return localDateKey(d);
+}
+
+function taskOverdue(task, today) {
+  return !!task.due_date && task.due_date < today && task.status !== 'done' && task.status !== 'closed';
+}
+
+function homeCompareTasks(a, b) {
+  const ad = a.due_date || '9999-12-31';
+  const bd = b.due_date || '9999-12-31';
+  if (ad !== bd) return ad < bd ? -1 : 1;
+  const pr = priorityRank(a.priority) - priorityRank(b.priority);
+  if (pr !== 0) return pr;
+  const au = Date.parse(a.updated_at || '') || 0;
+  const bu = Date.parse(b.updated_at || '') || 0;
+  if (au !== bu) return bu - au;
+  return (a.id || 0) - (b.id || 0);
+}
+
+function homeTaskRowHTML(task, refMap) {
+  const waiting = isWaitingTask(task, refMap);
+  const badges = [];
+  if (state.settings.priority_enabled && task.priority) {
+    badges.push(`<span class="badge badge-priority">${escapeHTML(task.priority)}</span>`);
+  }
+  const due = dueBadgeHTML(task);
+  if (due) badges.push(due);
+  if (task.archived_at) badges.push(`<span class="badge badge-archived">${escapeHTML(t('archived'))}</span>`);
+  if (task.blocked) badges.push(`<span class="badge badge-blocked">${escapeHTML(t('blocked'))}</span>`);
+  if (task.human) badges.push(`<span class="badge badge-human">${escapeHTML(t('human'))}</span>`);
+  if (task.escalated) badges.push(`<span class="badge badge-escalated">${escapeHTML(t('escalated'))}</span>`);
+  if (waiting) badges.push(`<span class="badge">${escapeHTML(t('waitingOn'))}</span>`);
+  if (task.claimed && task.taken_by) {
+    badges.push(`<span class="badge">${escapeHTML(t('takenBy'))} ${escapeHTML(task.taken_by)}</span>`);
+  }
+  const project = state.projects.find((p) => p.slug === task.project);
+  const projectName = project && project.name ? project.name : task.project;
+  return `<button type="button" class="home-task${waiting ? ' waiting' : ''}${task.human ? ' is-human' : ''}" data-task-ref="${escapeAttr(task.ref)}">
+    <span class="home-task-main">
+      <span class="home-task-title">${escapeHTML(task.title)}</span>
+      <span class="home-task-meta">
+        <span class="home-project">${escapeHTML(projectName)}</span>
+        <span class="task-ref">${escapeHTML(task.ref)}</span>
+        <span class="badge">${escapeHTML(statusLabel(task.status))}</span>
+        ${badges.join('')}
+      </span>
+    </span>
+  </button>`;
+}
+
+function homeSectionHTML(titleKey, tasks, refMap) {
+  if (!tasks.length) return '';
+  return `<section class="home-section">
+    <h2>${escapeHTML(t(titleKey))} <span class="muted">(${tasks.length})</span></h2>
+    <div class="home-list">${tasks.map((task) => homeTaskRowHTML(task, refMap)).join('')}</div>
+  </section>`;
+}
+
+function renderHome() {
+  const el = $('home-view');
+  if (!el) return;
+  if (!state.projects.length) {
+    el.innerHTML = `<div class="home-empty">
+      <h2>${escapeHTML(t('noProjectsTitle'))}</h2>
+      <p>${escapeHTML(t('noProjectsBody'))}</p>
+    </div>`;
+    return;
+  }
+  const refMap = buildTaskRefMap(state.homeTasks);
+  const open = state.homeTasks
+    .filter((task) => task.status !== 'done' && task.status !== 'closed')
+    .filter((task) => !state.humanOnly || task.human);
+  if (!open.length) {
+    el.innerHTML = `<div class="home-empty">${escapeHTML(state.filterQuery.trim() ? t('homeEmptyFiltered') : t('homeEmpty'))}</div>`;
+    return;
+  }
+
+  const today = localDateKey(new Date());
+  const week = homeDateLimit(7);
+  const needsAttention = (task) => !!task.human || !!task.escalated || !!task.blocked ||
+    taskOverdue(task, today) || isWaitingTask(task, refMap);
+
+  const remaining = open.slice().sort(homeCompareTasks);
+  const take = (predicate) => {
+    const picked = remaining.filter(predicate);
+    const pickedIds = new Set(picked.map((task) => task.id));
+    for (let i = remaining.length - 1; i >= 0; i--) {
+      if (pickedIds.has(remaining[i].id)) remaining.splice(i, 1);
+    }
+    return picked;
+  };
+  const needs = take(needsAttention);
+  const inProgress = take((task) => task.status === 'doing' || task.status === 'review');
+  const upcoming = take((task) => !!task.due_date && task.due_date >= today);
+  const other = remaining;
+
+  const counts = [
+    { key: 'homeNeedsYou', n: open.filter(needsAttention).length, alert: true },
+    { key: 'homeInProgress', n: open.filter((task) => task.status === 'doing' || task.status === 'review').length },
+    { key: 'homeBlocked', n: open.filter((task) => task.blocked).length, alert: true },
+    { key: 'homeOverdue', n: open.filter((task) => taskOverdue(task, today)).length, alert: true },
+    { key: 'homeDueWeek', n: open.filter((task) => !!task.due_date && task.due_date >= today && task.due_date <= week).length },
+  ];
+  const countsHTML = `<div class="home-counts">${counts.map((c) =>
+    `<div class="home-count${c.alert && c.n > 0 ? ' home-count-alert' : ''}"><strong>${c.n}</strong><span>${escapeHTML(t(c.key))}</span></div>`
+  ).join('')}</div>`;
+
+  let otherHTML = '';
+  if (other.length) {
+    const groups = new Map();
+    for (const task of other) {
+      if (!groups.has(task.project)) groups.set(task.project, []);
+      groups.get(task.project).push(task);
+    }
+    const order = state.projects.map((p) => p.slug).filter((slug) => groups.has(slug));
+    for (const slug of groups.keys()) {
+      if (!order.includes(slug)) order.push(slug);
+    }
+    const rows = order.map((slug) => {
+      const project = state.projects.find((p) => p.slug === slug);
+      const label = project && project.name ? `${project.name} (${slug})` : slug;
+      const tasks = groups.get(slug).slice().sort(homeCompareTasks);
+      return `<div class="home-group-head">${escapeHTML(label)} <span class="muted">(${tasks.length})</span></div>
+        ${tasks.map((task) => homeTaskRowHTML(task, refMap)).join('')}`;
+    }).join('');
+    otherHTML = `<section class="home-section">
+      <h2>${escapeHTML(t('homeOther'))} <span class="muted">(${other.length})</span></h2>
+      <div class="home-list">${rows}</div>
+    </section>`;
+  }
+
+  el.innerHTML = `<div class="home-inner">
+    ${countsHTML}
+    ${homeSectionHTML('homeNeedsAttention', needs, refMap)}
+    ${homeSectionHTML('homeInProgress', inProgress, refMap)}
+    ${homeSectionHTML('homeUpcoming', upcoming, refMap)}
+    ${otherHTML}
+  </div>`;
+}
+
+async function loadHome() {
+  const seq = ++homeRequestSeq;
+  const q = state.filterQuery.trim();
+  let path = '/api/board?done=all';
+  if (q) path += '&q=' + encodeURIComponent(q);
+  try {
+    const data = await api(path);
+    if (seq !== homeRequestSeq) return;
+    const archivedProjects = new Set(state.projects.filter((p) => p.archived).map((p) => p.slug));
+    state.homeTasks = (Array.isArray(data.tasks) ? data.tasks : [])
+      .filter((task) => !archivedProjects.has(task.project) && !task.archived_at);
+    hideFilterError();
+    renderHome();
+  } catch (err) {
+    if (seq !== homeRequestSeq) return;
+    state.homeTasks = [];
+    if (err && err.status === 400) showFilterError(err.message);
+    else showToast(err.message, 'error');
+    renderHome();
+  }
+}
+
+async function openHome() {
+  hideProjectMenu();
+  state.selectedIds.clear();
+  state.selectionAnchor = null;
+  state.quickAdd = null;
+  if (state.panel.open) closePanel();
+  setView('home');
+  await loadHome();
+  closeSidebar();
+}
+
+async function refreshAfterTaskChange() {
+  if (state.view === 'home') await loadHome();
+  else await loadBoard();
+}
+
 /* ---- View switching ---- */
 
 function setView(view) {
   state.view = view;
+  const homeEl = $('home-view');
   const boardEl = $('board');
   const listEl = $('list-view');
   const settingsEl = $('settings-view');
+  if (homeEl) homeEl.classList.toggle('hidden', view !== 'home');
   if (boardEl) boardEl.classList.toggle('hidden', view !== 'board');
   if (listEl) listEl.classList.toggle('hidden', view !== 'list');
   if (settingsEl) settingsEl.classList.toggle('hidden', view !== 'settings');
+  renderSidebar();
   renderTopbar();
   if (view === 'settings') {
     renderSettings();
+  } else if (view === 'home') {
+    updateSidebarActive('sidebar-home');
+    renderHome();
   } else {
     updateSidebarActive(null);
     if (view === 'board') renderBoard();
@@ -2922,7 +3157,8 @@ async function fullRefresh() {
     renderSidebar();
     renderTopbar();
     renderSettings();
-    await loadBoard();
+    if (state.view === 'home') await loadHome();
+    else await loadBoard();
     if (state.panel.open) {
       if (!state.panel.dirty) await reloadPanelDetail(true);
       else showToast(t('taskChangedElsewhere'));
@@ -2936,18 +3172,22 @@ async function handleEvents(events) {
   let needSettings = false;
   let needProjects = false;
   let needBoard = false;
+  let needHome = false;
   let panelDeleted = false;
   let panelChanged = false;
   const activeSlug = state.activeProject;
+  const isHome = state.view === 'home';
   for (const ev of events) {
     if (!ev || !ev.kind) continue;
     if (ev.kind === 'settings.updated') {
       needSettings = true;
       needBoard = true;
+      if (isHome) needHome = true;
       continue;
     }
     if (ev.kind.startsWith('project.')) {
       needProjects = true;
+      if (isHome) needHome = true;
       if ((ev.kind === 'project.archived' || ev.kind === 'project.restored' || ev.kind === 'project.updated') && ev.project === activeSlug) {
         needBoard = true;
       }
@@ -2956,6 +3196,7 @@ async function handleEvents(events) {
     if (ev.kind.startsWith('task.') || ev.kind === 'comment.added') {
       const projects = new Set([ev.project, ev.from_project, ev.to_project].filter(Boolean));
       if (!projects.size || projects.has(activeSlug)) needBoard = true;
+      if (isHome) needHome = true;
       if (state.panel.open && ev.task && ev.task === state.panel.ref) {
         if (ev.kind === 'task.deleted') panelDeleted = true;
         else panelChanged = true;
@@ -2966,7 +3207,11 @@ async function handleEvents(events) {
     await refreshSettingsFromServer();
   }
   if (needProjects) await loadProjects();
-  if (needBoard) await loadBoard();
+  if (isHome) {
+    if (needHome || needBoard) await loadHome();
+  } else if (needBoard) {
+    await loadBoard();
+  }
   if (state.panel.open) {
     if (panelDeleted) {
       closePanel();
@@ -3013,7 +3258,10 @@ function bindEvents() {
   if (brand) {
     brand.addEventListener('click', (e) => {
       e.preventDefault();
-      if (state.view === 'settings') setView('board');
+      if (state.view === 'settings') {
+        if (state.activeProject) setView('board');
+        else openHome();
+      }
       closeSidebar();
     });
   }
@@ -3158,6 +3406,10 @@ function bindEvents() {
     });
   }
 
+  const sidebarHome = $('sidebar-home');
+  if (sidebarHome) sidebarHome.addEventListener('click', () => {
+    openHome();
+  });
   const sidebarSettings = $('sidebar-settings');
   if (sidebarSettings) sidebarSettings.addEventListener('click', () => {
     openSettingsSection('', 'sidebar-settings');
@@ -3185,7 +3437,10 @@ function bindEvents() {
     filterInput.addEventListener('input', (e) => {
       state.filterQuery = e.target.value;
       clearTimeout(filterTimer);
-      filterTimer = setTimeout(() => { loadBoard(); }, 220);
+      filterTimer = setTimeout(() => {
+        if (state.view === 'home') loadHome();
+        else loadBoard();
+      }, 220);
     });
     filterInput.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
@@ -3199,8 +3454,11 @@ function bindEvents() {
   if (humanOnlyToggle) {
     humanOnlyToggle.addEventListener('change', (e) => {
       state.humanOnly = !!e.target.checked;
-      renderBoard();
-      renderList();
+      if (state.view === 'home') renderHome();
+      else {
+        renderBoard();
+        renderList();
+      }
     });
   }
 
@@ -3208,7 +3466,7 @@ function bindEvents() {
   if (archivedOnlyToggle) {
     archivedOnlyToggle.addEventListener('change', async (e) => {
       state.archivedOnly = !!e.target.checked;
-      await loadBoard();
+      if (state.view !== 'home') await loadBoard();
     });
   }
 
@@ -3320,6 +3578,14 @@ function bindEvents() {
     boardEl.addEventListener('mousedown', onBoardMouseDown);
   }
 
+  const homeEl = $('home-view');
+  if (homeEl) {
+    homeEl.addEventListener('click', (e) => {
+      const row = e.target.closest('.home-task');
+      if (row) openTaskPanel(row.dataset.taskRef);
+    });
+  }
+
   const listEl = $('list-view');
   if (listEl) {
     listEl.addEventListener('click', (e) => {
@@ -3365,7 +3631,8 @@ function bindEvents() {
     });
     settingsEl.addEventListener('click', async (e) => {
       if (e.target.closest('#settings-back-btn')) {
-        setView('board');
+        if (state.activeProject) setView('board');
+        else openHome();
         return;
       }
       if (e.target.closest('#settings-retention-save')) {
@@ -3779,14 +4046,32 @@ async function init() {
     const results = await Promise.all([api('/api/settings'), api('/api/projects')]);
     state.settings = normalizeSettings(results[0]);
     state.projects = Array.isArray(results[1].projects) ? results[1].projects : [];
-    ensureActiveProject();
+    let savedActive = null;
+    try {
+      savedActive = localStorage.getItem('tsugi.activeProject');
+    } catch (_) {
+      savedActive = null;
+    }
+    const savedValid = !!(savedActive && state.projects.some((p) => p.slug === savedActive));
+    if (savedValid) {
+      state.activeProject = savedActive;
+      state.view = 'board';
+    } else {
+      state.activeProject = null;
+      state.view = 'home';
+    }
     applyTheme();
     applyI18n();
     renderSidebar();
     renderTopbar();
     renderSettings();
-    setView('board');
-    await loadBoard();
+    if (savedValid) {
+      setView('board');
+      await loadBoard();
+    } else {
+      setView('home');
+      await loadHome();
+    }
   } catch (err) {
     showToast(err.message, 'error');
   }
