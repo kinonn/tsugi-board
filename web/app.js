@@ -212,6 +212,16 @@ const I18N = {
     homeOther: 'Other open work',
     homeEmpty: 'Nothing open. Enjoy the quiet.',
     homeEmptyFiltered: 'No open tasks match this filter.',
+    overview: 'Overview',
+    overviewOpen: 'Open',
+    overviewDoing: 'Doing',
+    overviewReview: 'Review',
+    overviewDoneRecent: 'Done (7d)',
+    overviewNeedsHuman: 'Needs human',
+    overviewWaiting: 'Waiting',
+    overviewRecentlyUpdated: 'Recently updated',
+    overviewEmpty: 'No tasks to summarize.',
+    overviewEmptyFiltered: 'No tasks match this filter.',
   },
   zh: {
     projects: '项目',
@@ -397,6 +407,16 @@ const I18N = {
     homeOther: '其他待办',
     homeEmpty: '没有待办任务。',
     homeEmptyFiltered: '没有匹配筛选的待办任务。',
+    overview: '概览',
+    overviewOpen: '未完成',
+    overviewDoing: '进行中',
+    overviewReview: '待审',
+    overviewDoneRecent: '近7天完成',
+    overviewNeedsHuman: '需人工',
+    overviewWaiting: '等待中',
+    overviewRecentlyUpdated: '最近更新',
+    overviewEmpty: '暂无任务可汇总。',
+    overviewEmptyFiltered: '没有匹配筛选的任务。',
   },
 };
 
@@ -418,6 +438,7 @@ const state = {
   view: 'board',
   boardTasks: [],
   homeTasks: [],
+  overviewTasks: [],
   filterQuery: '',
   humanOnly: false,
   archivedOnly: false,
@@ -1050,14 +1071,16 @@ function renderTopbar() {
   }
   const boardBtn = $('view-board-btn');
   const listBtn = $('view-list-btn');
+  const overviewBtn = $('view-overview-btn');
   if (boardBtn) boardBtn.classList.toggle('active', state.view === 'board');
   if (listBtn) listBtn.classList.toggle('active', state.view === 'list');
+  if (overviewBtn) overviewBtn.classList.toggle('active', state.view === 'overview');
   const viewToggle = document.querySelector('.view-toggle');
   if (viewToggle) viewToggle.classList.toggle('hidden', isHome);
   const newTaskBtn = $('new-task-btn');
   if (newTaskBtn) newTaskBtn.classList.toggle('hidden', isHome);
   const archivedLabel = document.querySelector('.archived-only-toggle');
-  if (archivedLabel) archivedLabel.classList.toggle('hidden', isHome);
+  if (archivedLabel) archivedLabel.classList.toggle('hidden', isHome || state.view === 'overview');
   const humanToggle = $('human-only-toggle');
   if (humanToggle) humanToggle.checked = state.humanOnly;
   const archivedToggle = $('archived-only-toggle');
@@ -1089,7 +1112,10 @@ async function loadProjects() {
     const changed = ensureActiveProject();
     renderSidebar();
     renderTopbar();
-    if (changed && state.view !== 'home') await loadBoard();
+    if (changed && state.view !== 'home') {
+      if (state.view === 'overview') await loadOverview();
+      else await loadBoard();
+    }
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -1108,7 +1134,8 @@ async function selectProject(slug) {
     renderSidebar();
     renderTopbar();
     renderBulkBar();
-    await loadBoard();
+    if (state.view === 'overview') await loadOverview();
+    else await loadBoard();
   } else if (state.view === 'settings' || state.view === 'home') {
     setView('board');
     await loadBoard();
@@ -1160,6 +1187,7 @@ async function archiveOrRestoreProject(slug, action) {
     showToast(t(action === 'archive' ? 'projectArchived' : 'projectRestored'), 'ok');
     await loadProjects();
     if (state.view === 'home') await loadHome();
+    else if (state.view === 'overview') await loadOverview();
     else if (state.activeProject === slug) await loadBoard();
   } catch (err) {
     showToast(err.message, 'error');
@@ -2859,6 +2887,21 @@ async function openSearchResult(index) {
     await openTaskPanel(task.ref);
     return;
   }
+  if (state.view === 'overview') {
+    if (state.activeProject !== task.project) {
+      state.activeProject = task.project;
+      saveActiveProject();
+      state.selectedIds.clear();
+      state.selectionAnchor = null;
+      if (state.panel.open) closePanel();
+      await loadProjects();
+      renderSidebar();
+      renderTopbar();
+      await loadOverview();
+    }
+    await openTaskPanel(task.ref);
+    return;
+  }
   if (state.activeProject !== task.project) {
     state.activeProject = task.project;
     saveActiveProject();
@@ -3057,8 +3100,129 @@ async function openHome() {
   closeSidebar();
 }
 
+let overviewRequestSeq = 0;
+
+function renderOverview() {
+  const el = $('overview-view');
+  if (!el) return;
+  const project = activeProjectObj();
+  if (!project) {
+    el.innerHTML = `<div class="home-empty">${escapeHTML(state.projects.length ? t('selectProject') : t('noProjectsTitle'))}</div>`;
+    return;
+  }
+  const refMap = buildTaskRefMap(state.overviewTasks);
+  const all = state.overviewTasks.filter((task) => !state.humanOnly || task.human);
+  if (!all.length) {
+    el.innerHTML = `<div class="home-empty">${escapeHTML(state.filterQuery.trim() ? t('overviewEmptyFiltered') : t('overviewEmpty'))}</div>`;
+    return;
+  }
+  const today = localDateKey(new Date());
+  const week = homeDateLimit(7);
+  const open = all.filter((task) => task.status !== 'done' && task.status !== 'closed');
+  const needsAttention = (task) => !!task.human || !!task.escalated || !!task.blocked ||
+    taskOverdue(task, today) || isWaitingTask(task, refMap);
+  const doneCutoff = Date.now() - 7 * 86400000;
+  const doneRecent = all.filter((task) =>
+    (task.status === 'done' || task.status === 'closed') &&
+    (Date.parse(task.done_at || task.updated_at || '') || 0) >= doneCutoff
+  );
+
+  const remaining = open.slice().sort(homeCompareTasks);
+  const take = (predicate) => {
+    const picked = remaining.filter(predicate);
+    const pickedIds = new Set(picked.map((task) => task.id));
+    for (let i = remaining.length - 1; i >= 0; i--) {
+      if (pickedIds.has(remaining[i].id)) remaining.splice(i, 1);
+    }
+    return picked;
+  };
+  const needs = take(needsAttention);
+  const inProgress = take((task) => task.status === 'doing' || task.status === 'review');
+  const upcoming = take((task) => !!task.due_date && task.due_date >= today);
+  const other = remaining;
+
+  const counts = [
+    { key: 'overviewOpen', n: open.length },
+    { key: 'overviewDoing', n: open.filter((task) => task.status === 'doing').length },
+    { key: 'overviewReview', n: open.filter((task) => task.status === 'review').length },
+    { key: 'overviewDoneRecent', n: doneRecent.length },
+    { key: 'homeOverdue', n: open.filter((task) => taskOverdue(task, today)).length, alert: true },
+    { key: 'homeDueWeek', n: open.filter((task) => !!task.due_date && task.due_date >= today && task.due_date <= week).length },
+    { key: 'homeBlocked', n: open.filter((task) => task.blocked).length, alert: true },
+    { key: 'overviewWaiting', n: open.filter((task) => isWaitingTask(task, refMap)).length, alert: true },
+    { key: 'overviewNeedsHuman', n: open.filter((task) => !!task.human || !!task.escalated).length },
+  ];
+  const countsHTML = `<div class="home-counts">${counts.map((c) =>
+    `<div class="home-count${c.alert && c.n > 0 ? ' home-count-alert' : ''}"><strong>${c.n}</strong><span>${escapeHTML(t(c.key))}</span></div>`
+  ).join('')}</div>`;
+
+  let recentHTML = '';
+  if (other.length) {
+    const groups = new Map();
+    for (const task of other) {
+      if (!groups.has(task.status)) groups.set(task.status, []);
+      groups.get(task.status).push(task);
+    }
+    const order = enabledColumns().map((col) => col.status).filter((status) => groups.has(status));
+    for (const status of groups.keys()) {
+      if (!order.includes(status)) order.push(status);
+    }
+    const rows = order.map((status) => {
+      const tasks = groups.get(status).slice().sort((a, b) => {
+        const au = Date.parse(a.updated_at || '') || 0;
+        const bu = Date.parse(b.updated_at || '') || 0;
+        if (au !== bu) return bu - au;
+        return (b.id || 0) - (a.id || 0);
+      });
+      return `<div class="home-group-head">${escapeHTML(statusLabel(status))} <span class="muted">(${tasks.length})</span></div>
+        ${tasks.map((task) => homeTaskRowHTML(task, refMap)).join('')}`;
+    }).join('');
+    recentHTML = `<section class="home-section">
+      <h2>${escapeHTML(t('overviewRecentlyUpdated'))} <span class="muted">(${other.length})</span></h2>
+      <div class="home-list">${rows}</div>
+    </section>`;
+  }
+
+  el.innerHTML = `<div class="home-inner">
+    ${project.archived ? `<div class="panel-banner">${escapeHTML(t('archivedBanner'))}</div>` : ''}
+    ${countsHTML}
+    ${homeSectionHTML('homeNeedsAttention', needs, refMap)}
+    ${homeSectionHTML('homeInProgress', inProgress, refMap)}
+    ${homeSectionHTML('homeUpcoming', upcoming, refMap)}
+    ${recentHTML}
+  </div>`;
+}
+
+async function loadOverview() {
+  const seq = ++overviewRequestSeq;
+  const project = activeProjectObj();
+  if (!project) {
+    state.overviewTasks = [];
+    renderOverview();
+    return;
+  }
+  const q = state.filterQuery.trim();
+  let path = '/api/board?done=all&project=' + encodeURIComponent(project.slug);
+  if (q) path += '&q=' + encodeURIComponent(q);
+  try {
+    const data = await api(path);
+    if (seq !== overviewRequestSeq) return;
+    state.overviewTasks = (Array.isArray(data.tasks) ? data.tasks : [])
+      .filter((task) => !task.archived_at);
+    hideFilterError();
+    renderOverview();
+  } catch (err) {
+    if (seq !== overviewRequestSeq) return;
+    state.overviewTasks = [];
+    if (err && err.status === 400) showFilterError(err.message);
+    else showToast(err.message, 'error');
+    renderOverview();
+  }
+}
+
 async function refreshAfterTaskChange() {
   if (state.view === 'home') await loadHome();
+  else if (state.view === 'overview') await loadOverview();
   else await loadBoard();
 }
 
@@ -3067,10 +3231,12 @@ async function refreshAfterTaskChange() {
 function setView(view) {
   state.view = view;
   const homeEl = $('home-view');
+  const overviewEl = $('overview-view');
   const boardEl = $('board');
   const listEl = $('list-view');
   const settingsEl = $('settings-view');
   if (homeEl) homeEl.classList.toggle('hidden', view !== 'home');
+  if (overviewEl) overviewEl.classList.toggle('hidden', view !== 'overview');
   if (boardEl) boardEl.classList.toggle('hidden', view !== 'board');
   if (listEl) listEl.classList.toggle('hidden', view !== 'list');
   if (settingsEl) settingsEl.classList.toggle('hidden', view !== 'settings');
@@ -3081,6 +3247,9 @@ function setView(view) {
   } else if (view === 'home') {
     updateSidebarActive('sidebar-home');
     renderHome();
+  } else if (view === 'overview') {
+    updateSidebarActive(null);
+    renderOverview();
   } else {
     updateSidebarActive(null);
     if (view === 'board') renderBoard();
@@ -3157,6 +3326,7 @@ async function fullRefresh() {
     renderTopbar();
     renderSettings();
     if (state.view === 'home') await loadHome();
+    else if (state.view === 'overview') await loadOverview();
     else await loadBoard();
     if (state.panel.open) {
       if (!state.panel.dirty) await reloadPanelDetail(true);
@@ -3176,6 +3346,7 @@ async function handleEvents(events) {
   let panelChanged = false;
   const activeSlug = state.activeProject;
   const isHome = state.view === 'home';
+  const isOverview = state.view === 'overview';
   for (const ev of events) {
     if (!ev || !ev.kind) continue;
     if (ev.kind === 'settings.updated') {
@@ -3208,6 +3379,8 @@ async function handleEvents(events) {
   if (needProjects) await loadProjects();
   if (isHome) {
     if (needHome || needBoard) await loadHome();
+  } else if (isOverview) {
+    if (needBoard || needProjects) await loadOverview();
   } else if (needBoard) {
     await loadBoard();
   }
@@ -3426,9 +3599,28 @@ function bindEvents() {
   });
 
   const viewBoardBtn = $('view-board-btn');
-  if (viewBoardBtn) viewBoardBtn.addEventListener('click', () => setView('board'));
+  if (viewBoardBtn) {
+    viewBoardBtn.addEventListener('click', async () => {
+      const fromOverview = state.view === 'overview';
+      setView('board');
+      if (fromOverview) await loadBoard();
+    });
+  }
   const viewListBtn = $('view-list-btn');
-  if (viewListBtn) viewListBtn.addEventListener('click', () => setView('list'));
+  if (viewListBtn) {
+    viewListBtn.addEventListener('click', async () => {
+      const fromOverview = state.view === 'overview';
+      setView('list');
+      if (fromOverview) await loadBoard();
+    });
+  }
+  const viewOverviewBtn = $('view-overview-btn');
+  if (viewOverviewBtn) {
+    viewOverviewBtn.addEventListener('click', async () => {
+      setView('overview');
+      await loadOverview();
+    });
+  }
 
   const filterInput = $('filter-input');
   let filterTimer = null;
@@ -3438,6 +3630,7 @@ function bindEvents() {
       clearTimeout(filterTimer);
       filterTimer = setTimeout(() => {
         if (state.view === 'home') loadHome();
+        else if (state.view === 'overview') loadOverview();
         else loadBoard();
       }, 220);
     });
@@ -3454,6 +3647,7 @@ function bindEvents() {
     humanOnlyToggle.addEventListener('change', (e) => {
       state.humanOnly = !!e.target.checked;
       if (state.view === 'home') renderHome();
+      else if (state.view === 'overview') renderOverview();
       else {
         renderBoard();
         renderList();
@@ -3465,7 +3659,8 @@ function bindEvents() {
   if (archivedOnlyToggle) {
     archivedOnlyToggle.addEventListener('change', async (e) => {
       state.archivedOnly = !!e.target.checked;
-      if (state.view !== 'home') await loadBoard();
+      if (state.view === 'home' || state.view === 'overview') return;
+      await loadBoard();
     });
   }
 
@@ -3630,8 +3825,12 @@ function bindEvents() {
     });
     settingsEl.addEventListener('click', async (e) => {
       if (e.target.closest('#settings-back-btn')) {
-        if (state.activeProject) setView('board');
-        else openHome();
+        if (state.activeProject) {
+          setView('board');
+          await loadBoard();
+        } else {
+          openHome();
+        }
         return;
       }
       if (e.target.closest('#settings-retention-save')) {

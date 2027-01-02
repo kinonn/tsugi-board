@@ -47,6 +47,8 @@ func TestWebAssetsServed(t *testing.T) {
 		`id="topbar"`,
 		`id="board"`,
 		`id="list-view"`,
+		`id="overview-view"`,
+		`id="view-overview-btn"`,
 		`id="home-view"`,
 		`id="sidebar-home"`,
 		`id="archived-only-toggle"`,

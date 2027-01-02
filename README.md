@@ -28,7 +28,7 @@ Recommended hardening for the `ports:` line in `compose.yaml`: replace the
 default host binding with your LAN or Tailscale address, for example
 `"192.168.1.50:4242:4242"` or `"100.x.y.z:4242:4242"`.
 
-- **Web UI:** `http://<host>:4242/` (a cross-project Home dashboard for humans, plus per-project Board and List views)
+- **Web UI:** `http://<host>:4242/` (a cross-project Home dashboard for humans, plus per-project Overview, Board, and List views)
 - **MCP endpoint (Streamable HTTP):** `http://<host>:4242/mcp`
 - **REST API + OpenAPI:** `http://<host>:4242/api/*`, spec at
   `http://<host>:4242/api-docs`
