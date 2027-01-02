@@ -57,6 +57,7 @@ type Task struct {
 	Number      int
 	Title       string
 	Description string
+	DueDate     string
 	URL         string
 	TakenBy     string
 	Status      TaskStatus

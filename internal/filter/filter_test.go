@@ -388,3 +388,44 @@ func TestMatchHiddenProperties(t *testing.T) {
 		})
 	}
 }
+
+func TestDueDateQualifier(t *testing.T) {
+	settings := store.DefaultSettings()
+	dated := func(due string) store.TaskView {
+		tv := billingTask()
+		tv.DueDate = due
+		return tv
+	}
+	withDue := dated("2027-01-15")
+	noDue := dated("")
+
+	cases := []struct {
+		query string
+		task  store.TaskView
+		want  bool
+	}{
+		{query: "due:2027-01-15", task: withDue, want: true},
+		{query: "due:2027-01-16", task: withDue, want: false},
+		{query: "due:<2027-02-01", task: withDue, want: true},
+		{query: "due:<=2027-01-15", task: withDue, want: true},
+		{query: "due:>2027-01-15", task: withDue, want: false},
+		{query: "due:>=2027-01-15", task: withDue, want: true},
+		{query: "due:2027-01-01..2027-01-31", task: withDue, want: true},
+		{query: "due:2027-02-01..2027-02-28", task: withDue, want: false},
+		{query: "due:<2027-02-01", task: noDue, want: false},
+		{query: "-due:<2027-02-01", task: noDue, want: true},
+		{query: "has:due", task: withDue, want: true},
+		{query: "has:due", task: noDue, want: false},
+		{query: "no:due", task: noDue, want: true},
+		{query: "no:due", task: withDue, want: false},
+	}
+	for _, c := range cases {
+		expr, err := filter.Parse(c.query)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", c.query, err)
+		}
+		if got := filter.Match(expr, c.task, nil, 0, settings); got != c.want {
+			t.Errorf("Match(%q) = %v, want %v", c.query, got, c.want)
+		}
+	}
+}

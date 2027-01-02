@@ -23,7 +23,7 @@ const handoffGuidance = "Handoff comments should use the shape: Completed / Rema
 	"To hand back to an agent queue, set status to \"todo\" with a comment explaining how to resume."
 
 const updateTaskDescription = "Atomically apply a partial task update and/or append a comment. " +
-	"Mutable fields: title, description, status, tags, url, human, priority, project, waits_on, escalated. " +
+	"Mutable fields: title, description, due_date, status, tags, url, human, priority, project, waits_on, escalated. " +
 	"A comment may be supplied alone or alongside mutations and is saved in the same transaction as the update; " +
 	"at least one mutation or a comment is required, and any refusal saves nothing. " +
 	handoffGuidance
@@ -199,12 +199,13 @@ func registerTools(s *mcp.Server, svc *service.Service) {
 
 	s.AddTool(&mcp.Tool{
 		Name: "add_task",
-		Description: "Create a task in a project. Supports project, title, optional description, tags, url, priority, " +
+		Description: "Create a task in a project. Supports project, title, optional description, due_date (YYYY-MM-DD), tags, url, priority, " +
 			"status, waits_on refs, and human flag. Disabled columns and hidden properties are rejected as tool errors.",
 		InputSchema: schema(map[string]any{
 			"project":     strProp("Project slug."),
 			"title":       strProp("Task title."),
 			"description": strProp("Optional task description."),
+			"due_date":    strProp("Optional due date in YYYY-MM-DD form."),
 			"tags":        strArrayProp("Optional tags."),
 			"url":         strProp("Optional URL."),
 			"priority":    strProp("Optional priority: P0, P1, P2, or P3."),
@@ -217,6 +218,7 @@ func registerTools(s *mcp.Server, svc *service.Service) {
 			Project     string           `json:"project"`
 			Title       string           `json:"title"`
 			Description string           `json:"description"`
+			DueDate     string           `json:"due_date"`
 			Tags        []string         `json:"tags"`
 			URL         string           `json:"url"`
 			Priority    *string          `json:"priority"`
@@ -231,6 +233,7 @@ func registerTools(s *mcp.Server, svc *service.Service) {
 			Project:     in.Project,
 			Title:       in.Title,
 			Description: in.Description,
+			DueDate:     in.DueDate,
 			Tags:        in.Tags,
 			URL:         in.URL,
 			Priority:    in.Priority,
@@ -251,6 +254,7 @@ func registerTools(s *mcp.Server, svc *service.Service) {
 			"ref":         strProp("Task reference: slug#number or numeric id."),
 			"title":       strProp("Optional new title."),
 			"description": strProp("Optional new description."),
+			"due_date":    strProp("Optional due date YYYY-MM-DD, or empty string to clear."),
 			"status":      strProp("Optional new status: backlog, todo, doing, review, done, or closed."),
 			"tags":        strArrayProp("Optional replacement tags."),
 			"url":         strProp("Optional new URL."),
@@ -266,6 +270,7 @@ func registerTools(s *mcp.Server, svc *service.Service) {
 			Ref         string            `json:"ref"`
 			Title       *string           `json:"title"`
 			Description *string           `json:"description"`
+			DueDate     *string           `json:"due_date"`
 			Status      *store.TaskStatus `json:"status"`
 			Tags        *[]string         `json:"tags"`
 			URL         *string           `json:"url"`
@@ -282,6 +287,7 @@ func registerTools(s *mcp.Server, svc *service.Service) {
 		out, err := svc.UpdateTask(ctx, service.TaskRef(in.Ref), service.Patch{
 			Title:       in.Title,
 			Description: in.Description,
+			DueDate:     in.DueDate,
 			Status:      in.Status,
 			Tags:        in.Tags,
 			URL:         in.URL,

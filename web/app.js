@@ -135,6 +135,10 @@ const I18N = {
     sortHuman: 'Human',
     sortDuration: 'Duration',
     sortUpdated: 'Updated',
+    sortDue: 'Due',
+    dueDate: 'Due date',
+    dueToday: 'Due today',
+    dueOverdue: 'Overdue',
     noTasksList: 'No tasks to show.',
     yes: 'yes',
     no: 'no',
@@ -298,6 +302,10 @@ const I18N = {
     sortHuman: '人类',
     sortDuration: '耗时',
     sortUpdated: '更新',
+    sortDue: '截止',
+    dueDate: '截止日期',
+    dueToday: '今天到期',
+    dueOverdue: '已逾期',
     noTasksList: '没有可显示的任务。',
     yes: '是',
     no: '否',
@@ -563,6 +571,30 @@ function formatDuration(seconds) {
   if (h > 0) return `${h}h ${m}m`;
   if (m > 0) return `${m}m`;
   return `${s}s`;
+}
+
+function localDateKey(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function dueBadgeHTML(task) {
+  if (!task || !task.due_date) return '';
+  const due = String(task.due_date);
+  const today = localDateKey(new Date());
+  const finished = task.status === 'done' || task.status === 'closed';
+  let cls = '';
+  let tip = `${t('dueDate')}: ${due}`;
+  if (!finished && due < today) {
+    cls = ' badge-overdue';
+    tip += ` (${t('dueOverdue')})`;
+  } else if (!finished && due === today) {
+    cls = ' badge-due-today';
+    tip += ` (${t('dueToday')})`;
+  }
+  return `<span class="badge badge-due${cls}" title="${escapeAttr(tip)}">${escapeHTML(due)}</span>`;
 }
 
 function relTimeHTML(iso) {
@@ -1188,6 +1220,8 @@ function taskCardHTML(task, refMap) {
   if (state.settings.priority_enabled && task.priority) {
     badges.push(`<span class="badge badge-priority">${escapeHTML(task.priority)}</span>`);
   }
+  const dueBadge = dueBadgeHTML(task);
+  if (dueBadge) badges.push(dueBadge);
   if (task.human) badges.push(`<span class="badge badge-human">${escapeHTML(t('human'))}</span>`);
   if (task.escalated) badges.push(`<span class="badge badge-escalated">${escapeHTML(t('escalated'))}</span>`);
   if (!isHidden('comments') && task.comments) {
@@ -1590,6 +1624,7 @@ function sortKeyValue(task, key) {
     case 'project': return String(task.project || '').toLowerCase();
     case 'status': return statusOrder(task.status);
     case 'priority': return priorityRank(task.priority);
+    case 'due': return task.due_date || '9999-12-31';
     case 'tags': return Array.isArray(task.tags) ? task.tags.join(',').toLowerCase() : '';
     case 'human': return task.human ? 1 : 0;
     case 'duration': return task.doing_to_done_seconds == null ? -1 : (Number(task.doing_to_done_seconds) || 0);
@@ -1654,6 +1689,8 @@ function listRowHTML(task, cols, colStyle, refMap) {
     switch (c.key) {
       case 'title': {
         const badges = [];
+        const dueBadge = dueBadgeHTML(task);
+        if (dueBadge) badges.push(dueBadge);
         if (task.escalated) badges.push(`<span class="badge badge-escalated">${escapeHTML(t('escalated'))}</span>`);
         if (waiting) badges.push(`<span class="badge">${escapeHTML(t('waitingOn'))}</span>`);
         return `<div class="col-title list-title-cell"><span class="list-title-text" title="${escapeAttr(task.title)}">${escapeHTML(task.title)}</span>${badges.join('')}</div>`;
@@ -1666,6 +1703,8 @@ function listRowHTML(task, cols, colStyle, refMap) {
         return `<div class="col-status"><span class="badge">${escapeHTML(statusLabel(task.status))}</span></div>`;
       case 'priority':
         return `<div class="col-priority">${task.priority ? `<span class="badge badge-priority">${escapeHTML(task.priority)}</span>` : '—'}</div>`;
+      case 'due':
+        return `<div class="col-due">${dueBadgeHTML(task) || '<span class="muted">—</span>'}</div>`;
       case 'tags':
         return `<div class="col-tags">${Array.isArray(task.tags) ? task.tags.map((tag) => `<span class="tag-chip">${escapeHTML(tag)}</span>`).join(' ') : ''}</div>`;
       case 'human':
@@ -1705,6 +1744,7 @@ function renderList() {
     { key: 'status', label: t('sortStatus'), width: '92px', min: 92 },
   ];
   if (state.settings.priority_enabled) cols.push({ key: 'priority', label: t('sortPriority'), width: '78px', min: 78 });
+  cols.push({ key: 'due', label: t('sortDue'), width: '104px', min: 104 });
   if (!isHidden('tags')) cols.push({ key: 'tags', label: t('sortTags'), width: 'minmax(100px, 1.2fr)', min: 100 });
   cols.push({ key: 'human', label: t('sortHuman'), width: '66px', min: 66 });
   cols.push({ key: 'duration', label: t('sortDuration'), width: '92px', min: 92 });
@@ -2026,6 +2066,11 @@ function renderPanel() {
       </select>
     </div>` : '';
 
+  const dueHTML = `<div class="panel-field">
+      <label for="panel-due">${escapeHTML(t('dueDate'))}</label>
+      <input id="panel-due" type="date" value="${escapeAttr(task.due_date || '')}">
+    </div>`;
+
   const descriptionHTML = !isHidden('description') ? `<div class="panel-field">
       <label for="panel-description">${escapeHTML(t('description'))} <span class="hint">Markdown</span></label>
       <textarea id="panel-description" rows="6" placeholder="${escapeAttr(t('descriptionPlaceholder'))}">${escapeHTML(task.description || '')}</textarea>
@@ -2085,6 +2130,7 @@ function renderPanel() {
         <select id="panel-status">${statusOptions}</select>
       </div>
       ${priorityHTML}
+      ${dueHTML}
     </div>
     <div class="panel-flags">
       <label class="checkbox-label"><input id="panel-human" type="checkbox"${task.human ? ' checked' : ''}> ${escapeHTML(t('human'))}</label>
@@ -2252,6 +2298,13 @@ function collectPanelPatch(fields, extra) {
       const orig = task.priority || '';
       const val = el.value;
       if (val !== orig) patch.priority = val;
+    }
+  }
+  if (want('due_date')) {
+    const el = $('panel-due');
+    if (el) {
+      const val = el.value.trim();
+      if (val !== (task.due_date || '')) patch.due_date = val;
     }
   }
   if (want('human')) {

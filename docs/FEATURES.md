@@ -14,7 +14,7 @@ Status values: **Implemented**, **Deferred**, **Diverged**, **Not-applicable**.
 |---|---|---|---|
 | 5.1 | Projects with name, archive state, mutable display name, immutable slug | Implemented | §12.1 slug generation and uniqueness |
 | 5.1 | Task public id `slug#number`; per-project numbers never reused | Implemented | §12.1; collision renumber on cross-project move |
-| 5.1 | Task fields: id, project, number, title, description, status, tags, url, human, priority, escalated, taken_by, waits_on, position, timestamps | Implemented | Stable TaskOut JSON; optional fields omitted when unset/hidden |
+| 5.1 | Task fields: id, project, number, title, description, due_date, status, tags, url, human, priority, escalated, taken_by, waits_on, position, timestamps | Implemented | Stable TaskOut JSON; optional fields omitted when unset/hidden; due_date is date-only YYYY-MM-DD |
 | 5.1 | Comments with author and timestamps; 16 KiB body limit | Implemented | Oversize/empty rejected atomically in service layer |
 | 5.1 | Image attachments stored under the data volume and served by URL | Implemented | Upload cap configurable, default 10 MiB |
 | 5.1 | Append-only event log with configurable retention (default 1000) | Implemented | Retention precedence board > server > 1000 (§12.7) |
@@ -42,7 +42,7 @@ Status values: **Implemented**, **Deferred**, **Diverged**, **Not-applicable**.
 | 5.5 | MCP Streamable HTTP at `/mcp` with exactly six tools | Implemented | §12.8; no standalone comment/project/image/delete tools |
 | 5.5 | `list_projects` excludes archived projects with no open tasks | Implemented | Returns slug/name/archived/open_count |
 | 5.5 | `list_tasks` / `get_task` honest filtering; done/closed only when requested | Implemented | Hidden columns/properties withheld |
-| 5.5 | `next_task` skips human, waiting, backlog, closed, archived; priority/position/created/id order; atomic claim sets doing + taken_by | Implemented | §12.4 |
+| 5.5 | `next_task` skips human, waiting, backlog, closed, archived; priority/due_date/position/created/id order; atomic claim sets doing + taken_by | Implemented | §12.4; due dates sort earliest first with undated last |
 | 5.5 | `add_task` error surface for disabled columns/properties | Implemented | Tool errors name the refused field |
 | 5.5 | `update_task` atomic mutation + optional comment; oversize/empty/refused saves nothing | Implemented | Enforced in service layer shared with REST |
 | 5.5 | Handoff guidance (Completed/Remaining/Verified/Next step; escalate = review+escalated) | Implemented | Guidance in tool descriptions; not enforced |

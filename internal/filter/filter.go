@@ -40,6 +40,7 @@ var qualifiers = map[string]bool{
 	"images":      true,
 	"created":     true,
 	"updated":     true,
+	"due":         true,
 	"priority":    true,
 	"is":          true,
 	"has":         true,
@@ -277,6 +278,8 @@ func matchPositive(term Term, t store.TaskView, comments []store.Comment, imageC
 		return dateMatch(term.Value, t.CreatedAt)
 	case "updated":
 		return dateMatch(term.Value, t.UpdatedAt)
+	case "due":
+		return dueMatch(term.Value, t.DueDate)
 	case "priority":
 		return priorityMatch(term.Value, priorityRank(t))
 	case "is":
@@ -409,6 +412,8 @@ func hasMatch(prop string, want bool, t store.TaskView, comments []store.Comment
 		present = len(t.Tags) > 0
 	case "url":
 		present = t.URL != ""
+	case "due":
+		present = t.DueDate != ""
 	case "priority":
 		present = t.Priority != nil && strings.TrimSpace(*t.Priority) != ""
 	case "comments":
@@ -502,6 +507,40 @@ func dateMatch(spec string, ts time.Time) bool {
 	}
 	bound, ok := parseDay(spec)
 	if !ok {
+		return false
+	}
+	return day == bound
+}
+
+// dueMatch compares a stored YYYY-MM-DD due date. Undated tasks never match a
+// due comparison (negation still works at the caller).
+func dueMatch(spec, due string) bool {
+	due = strings.TrimSpace(due)
+	if due == "" {
+		return false
+	}
+	day, ok := parseDay(due)
+	if !ok {
+		return false
+	}
+	spec = strings.TrimSpace(spec)
+	if op, rest, ok := splitOperator(spec); ok {
+		bound, valid := parseDay(rest)
+		if !valid {
+			return false
+		}
+		return compareInt(day, op, bound)
+	}
+	if loStr, hiStr, ok := splitRange(spec); ok {
+		lo, ok1 := parseDay(loStr)
+		hi, ok2 := parseDay(hiStr)
+		if !ok1 || !ok2 {
+			return false
+		}
+		return day >= lo && day <= hi
+	}
+	bound, valid := parseDay(spec)
+	if !valid {
 		return false
 	}
 	return day == bound

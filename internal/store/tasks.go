@@ -10,7 +10,7 @@ import (
 )
 
 const taskSelect = `
-SELECT t.id, t.project_id, p.slug, t.number, t.title, t.description, t.url,
+SELECT t.id, t.project_id, p.slug, t.number, t.title, t.description, t.due_date, t.url,
        t.taken_by, t.status, t.tags, t.human, t.escalated, t.priority,
        t.position, t.created_at, t.updated_at,
        (SELECT COUNT(1) FROM comments c WHERE c.task_id = t.id),
@@ -51,7 +51,7 @@ func scanTaskView(sc rowScanner) (TaskView, error) {
 	)
 	if err := sc.Scan(
 		&tv.Task.ID, &tv.Task.ProjectID, &slug, &tv.Task.Number,
-		&tv.Task.Title, &tv.Task.Description, &tv.Task.URL, &tv.Task.TakenBy,
+		&tv.Task.Title, &tv.Task.Description, &tv.Task.DueDate, &tv.Task.URL, &tv.Task.TakenBy,
 		&statusStr, &tagsRaw, &humanInt, &escalatedInt, &priority,
 		&tv.Task.Position, &createdStr, &updStr,
 		&tv.CommentCount, &tv.ImageCount,
@@ -236,10 +236,10 @@ func (s *Store) CreateTaskTx(ctx context.Context, tx *sql.Tx, t Task) (Task, err
 	}
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO tasks(
-			project_id, number, title, description, url, taken_by, status,
+			project_id, number, title, description, due_date, url, taken_by, status,
 			tags, human, escalated, priority, position, created_at, updated_at
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ProjectID, t.Number, t.Title, t.Description, t.URL, t.TakenBy,
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ProjectID, t.Number, t.Title, t.Description, t.DueDate, t.URL, t.TakenBy,
 		string(t.Status), encodeTags(t.Tags), boolToInt(t.Human), boolToInt(t.Escalated),
 		priority, t.Position, dbTime(t.CreatedAt), dbTime(t.UpdatedAt),
 	)
@@ -459,11 +459,11 @@ func updateTaskRowTx(ctx context.Context, tx *sql.Tx, t Task) error {
 	}
 	res, err := tx.ExecContext(ctx,
 		`UPDATE tasks SET
-			project_id = ?, number = ?, title = ?, description = ?, url = ?,
+			project_id = ?, number = ?, title = ?, description = ?, due_date = ?, url = ?,
 			taken_by = ?, status = ?, tags = ?, human = ?, escalated = ?,
 			priority = ?, position = ?, updated_at = ?
 		 WHERE id = ?`,
-		t.ProjectID, t.Number, t.Title, t.Description, t.URL, t.TakenBy,
+		t.ProjectID, t.Number, t.Title, t.Description, t.DueDate, t.URL, t.TakenBy,
 		string(t.Status), encodeTags(t.Tags), boolToInt(t.Human), boolToInt(t.Escalated),
 		priority, t.Position, dbTime(t.UpdatedAt), t.ID,
 	)

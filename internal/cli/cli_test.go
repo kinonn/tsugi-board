@@ -642,3 +642,15 @@ func TestExportFallsBackToBoardWhenAllStatusesReadUnavailable(t *testing.T) {
 		t.Errorf("fallback board calls=%d done=%q, want 1 call with done=all", boardCalls, boardDone)
 	}
 }
+
+func TestMarkdownExportIncludesDueDate(t *testing.T) {
+	var b strings.Builder
+	task := service.TaskOut{
+		ID: 1, Project: "api", Number: 2, Ref: "api#2",
+		Title: "Ship it", Status: "todo", DueDate: "2027-03-04",
+	}
+	writeMarkdownTask(&b, task, nil)
+	if !strings.Contains(b.String(), "- Due: 2027-03-04\n") {
+		t.Fatalf("markdown export missing due date:\n%s", b.String())
+	}
+}

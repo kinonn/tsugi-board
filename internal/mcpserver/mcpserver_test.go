@@ -450,3 +450,45 @@ func TestNextTaskClientNameFallback(t *testing.T) {
 		t.Fatalf("next_task fallback taken_by = %+v, want agent", next.Task)
 	}
 }
+
+func TestDueDateAddUpdateAndFilterViaMCP(t *testing.T) {
+	env := newTestEnv(t, "claude-code")
+	env.createProject("API")
+
+	var added service.TaskOut
+	env.callOK("add_task", map[string]any{
+		"project": "api", "title": "Dated", "due_date": "2027-03-04",
+	}, &added)
+	if added.DueDate != "2027-03-04" {
+		t.Fatalf("add_task due_date = %q, want 2027-03-04", added.DueDate)
+	}
+	// Invalid due_date is a tool error and saves nothing.
+	if msg := env.callErr("update_task", map[string]any{
+		"ref": added.Ref, "due_date": "2027-13-40",
+	}); !strings.Contains(msg, "due_date") {
+		t.Fatalf("invalid due_date error = %q, want mention of due_date", msg)
+	}
+	var updated service.TaskOut
+	env.callOK("update_task", map[string]any{
+		"ref": added.Ref, "due_date": "2027-03-01",
+	}, &updated)
+	if updated.DueDate != "2027-03-01" {
+		t.Fatalf("update_task due_date = %q, want 2027-03-01", updated.DueDate)
+	}
+	var listed struct {
+		Tasks []service.TaskOut `json:"tasks"`
+	}
+	env.callOK("list_tasks", map[string]any{
+		"project": "api", "filter": "due:<=2027-03-01",
+	}, &listed)
+	if len(listed.Tasks) != 1 || listed.Tasks[0].DueDate != "2027-03-01" {
+		t.Fatalf("list_tasks due filter = %+v", listed.Tasks)
+	}
+	var cleared service.TaskOut
+	env.callOK("update_task", map[string]any{
+		"ref": added.Ref, "due_date": "",
+	}, &cleared)
+	if cleared.DueDate != "" {
+		t.Fatalf("cleared due_date = %q, want empty", cleared.DueDate)
+	}
+}
