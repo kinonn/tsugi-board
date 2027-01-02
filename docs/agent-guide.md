@@ -77,8 +77,9 @@ returns 404 while the REST API and web UI keep working.
 - `priority` is `P0` (highest) through `P3`; unset sorts as `P2` while the
   Priority setting is enabled.
 - Optional payload fields (`description`, `due_date`, `tags`, `url`,
-  `priority`, `escalated`, `taken_by`, `waiting_on`, `waits_on`, comments
-  count, image count, `archived_at`) are omitted when unset, disabled, or
+  `priority`, `escalated`, `taken_by`, `claimed`, `blocked`, `waiting_on`,
+  `waits_on`, comments count, image count, `archived_at`, `doing_started_at`,
+  `done_at`, `doing_to_done_seconds`) are omitted when unset, disabled, or
   hidden by board settings. `due_date` is date-only `YYYY-MM-DD`; empty
   clears it. `archived_at` is present only on archived tasks.
 - `human: true` means human-owned: agents must leave that task alone;
@@ -105,7 +106,7 @@ Arguments: none (`{}`).
 
 Returns `{ "projects": [{ "slug", "name", "archived", "open_count" }] }` in
 sidebar order. Archived projects with no open tasks are excluded.
-`open_count` counts tasks not in `done` or `closed`.
+`open_count` counts tasks that are not `done`, `closed`, or archived.
 
 ### `list_tasks`
 
@@ -122,9 +123,11 @@ and a filter referencing a hidden property matches nothing.
 Arguments: `{ "ref": string }` (`slug#number` or numeric id).
 
 Returns `{ "task": TaskOut, "comments"?: [...], "waits_on": [refs],
-"blocks": [refs] }`. `blocks` lists tasks that wait on this one. `comments`
-is omitted when the comments property is hidden. Direct fetch still works for
-a task in a hidden column or archived.
+"blocks": [refs], "stage_history": [{ "status", "entered_at" }] }`. `blocks`
+lists tasks that wait on this one; `stage_history` records creation and each
+status move in chronological order. `comments` is omitted when the comments
+property is hidden. Direct fetch still works for a task in a hidden column or
+archived.
 
 ### `next_task`
 
@@ -141,7 +144,8 @@ Eligibility:
   `closed`), and the task is not archived.
 - `human` is false.
 - Not waiting on any unfinished blocker (blocked unless every blocker is
-  `done`, or `closed` when that column is enabled; `review` does not unblock).
+  `done`, `archived`, or `closed` when that column is enabled; `review` does
+  not unblock).
 - Project is not archived, and the column/properties are enabled.
 
 Order: priority ascending (unset counts as `P2`; when Priority is off the
@@ -169,7 +173,8 @@ Arguments: `{ "ref": string, "claim"?: string, "force"?: boolean }`.
 
 Hands a claimed task back to the queue: clears the claim, `blocked`, and
 `taken_by`, and moves the task to `todo`. Requires the matching claim key
-unless `force: true`. Returns `{ "task": TaskOut }`.
+unless `force: true`; releasing an unclaimed task is an error. Returns
+`{ "task": TaskOut }`.
 
 ### `add_task`
 
@@ -226,6 +231,9 @@ Rules:
 - Cross-project moves drop `waits_on` edges that would cross projects; the
   call emits `task.moved` events under both projects.
 - Setting `taken_by` happens automatically when entering/leaving `doing`.
+  Moving a task to `doing` with `update_task` sets `taken_by` but does **not**
+  create a keyed claim; use `next_task` or `claim_task` when you need a claim
+  key and its lock.
 
 ## 4. Handoff workflow
 
@@ -307,6 +315,10 @@ created:2026-11-05
 updated:<2026-01-31
 project:api status:todo
 status:all
+due:<=2027-06-30
+is:archived status:all
+is:claimed
+-is:blocked
 ```
 
 A filter naming a hidden property (for example `tags` hidden and the query
@@ -410,8 +422,10 @@ tsugi --server http://<host>:4242 export -f json -o board.json
 tsugi --server http://<host>:4242 mcp
 ```
 
-`export` writes one file containing every task (all statuses), ordered by
-project, column order, and position, with comments (bodies and authors);
-images are listed by stored filename rather than embedded. There are no
+`export` writes one file containing every task (all statuses, including
+archived tasks), ordered by project, column order, and position, with comments
+(bodies and authors); JSON carries the new optional task fields, Markdown adds
+`Due`, `Archived`, and `Blocked` lines when set, and images are listed by
+stored filename rather than embedded. There are no
 `connect`, `share`, `join`, `sync`, `service`, or `update` subcommands — the
 central server topology replaces them.

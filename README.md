@@ -10,6 +10,24 @@ with SQLite and uploaded images kept in a single Docker volume.
 > Run it only on a trusted LAN or Tailscale tailnet, and bind the published port
 > to that interface rather than the public internet.
 
+## Features
+
+- **Views:** cross-project Home dashboard, per-project Overview, Kanban Board,
+  and sortable/grouped List, with a shared filter box and global search.
+- **Tasks:** due dates, priorities, tags, URLs, human-only flag, `waits_on`
+  dependencies, comments, image attachments, archive/restore, and stage timing
+  (Doing to Done duration).
+- **Agents:** eight MCP tools with atomic `next_task` queuing, keyed claims
+  (lock, blocked state, release), handoff/escalation guidance, and long-poll
+  events.
+- **Shared rules:** REST, MCP, and the web UI use the same service layer;
+  column toggles, priority, and hidden properties are server-side settings
+  shared by all clients.
+- **Filters:** plain text plus qualifiers for tags, status, project, dates
+  (`created:`, `updated:`, `due:`), priority, counts, `waits_on` state, and
+  `is:human`, `is:waiting`, `is:escalated`, `is:archived`, `is:claimed`,
+  `is:blocked`.
+
 ## Quick start
 
 Requires Docker with the Compose plugin. On the Pi or any Linux host:
@@ -83,8 +101,8 @@ slug = repository name):
 
 - The TsugiBoard project slug matches the current GitHub repository name: the repo URL basename without `.git` (e.g. `coffee-timer.git` -> `coffee-timer`).
 - When asked about tasks, use the `tsugi` MCP tools with that project slug: `list_tasks` (e.g. filter `status:todo -is:human`) to inspect, `next_task` to claim the next eligible task.
-- Always claim the highest-priority eligible task first; `next_task` enforces P0 -> P3 (unset = P2), so prefer it over manually picking from `list_tasks`.
-- Whenever you claim a task with `next_task`, keep the returned `claim` key, proceed to work on it immediately: call `get_task`, do the work, then update the task's status with `update_task` (passing `claim`) or release it with `release_task`. Do not claim a task and stop without updating it.
+- Always claim the highest-priority eligible task first; `next_task` orders by priority (P0 -> P3, unset = P2) then due date, so prefer it over manually picking from `list_tasks`. Use `claim_task` to claim a specific task and `release_task` to hand one back.
+- Whenever you claim a task with `next_task` or `claim_task`, keep the returned `claim` key, proceed to work on it immediately: call `get_task`, do the work, then update the task's status with `update_task` (passing `claim`) or release it with `release_task`. Do not claim a task and stop without updating it.
 - For coding tasks, always follow the SDLC: understand the task and relevant code, plan, implement with tests, verify, review, and deliver through a PR.
 - Create a new branch for every feature or fix; never commit directly to the default branch. Commit and push the work, then open a PR referencing the task ref (e.g. `api#12`) with a description of what was done and verified.
 - Complete a coding task by calling `update_task` with `status: "done"` and a comment containing the PR URL — only after the PR has been created. Never move a coding task to `done` before its PR exists.
@@ -97,8 +115,8 @@ The server exposes exactly eight MCP tools: `list_projects`, `list_tasks`,
 that must be passed to mutating `update_task` calls for that task; comment-only
 updates remain allowed without it. The MCP server also sends handoff guidance
 to connected agents (Completed / Remaining / Verified / Next step, escalate
-via `status: "review"` + `escalated: true`, hand back via `status: "todo"`),
-so there is no need to duplicate it in `AGENTS.md`. See
+via `status: "review"` + `escalated: true`, hand back via `release_task` or
+`status: "todo"`), so there is no need to duplicate it in `AGENTS.md`. See
 [`docs/agent-guide.md`](docs/agent-guide.md) for tool-by-tool usage, claim keys,
 handoff comments, filters, events, and visibility rules.
 
@@ -132,6 +150,24 @@ Restore into an empty volume with the same command swapping the mount roles
 (extract the archive into `/data`), then `docker compose up -d`. Data survives
 container recreation and image upgrades; `docker compose down -v` deletes the
 volume.
+
+## Updating
+
+Back up the volume first (see above), then pull the new source and rebuild:
+
+```sh
+docker compose down
+git pull --ff-only
+docker compose up -d --build
+docker compose ps
+curl http://localhost:4242/healthz   # prints: ok
+```
+
+The `tsugi-board-data` volume is reattached on rebuild, and SQLite migrations
+run automatically on startup. Never use `docker compose down -v` unless you
+intend to delete the data. After upgrading, reload open browser tabs to pick up
+new UI code, and update agent instructions to keep/pass the `claim` key on
+mutating `update_task` calls (or use `release_task` / `force: true`).
 
 ## Configuration
 

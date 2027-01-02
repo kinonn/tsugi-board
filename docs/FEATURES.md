@@ -20,20 +20,20 @@ Status values: **Implemented**, **Deferred**, **Diverged**, **Not-applicable**.
 | 5.1 | Append-only event log with configurable retention (default 1000) | Implemented | Retention precedence board > server > 1000 (§12.7) |
 | 5.2 | Fixed columns `backlog, todo, doing, review, done, closed`; defaults Backlog off, Closed off, Priority on | Implemented | Column order is enum order |
 | 5.2 | Backlog/Closed toggles hide tasks in place; direct task fetch still works | Implemented | §12.2; stored status/priority preserved byte-for-byte |
-| 5.2 | Done/closed do not block dependents; `next_task` skips them; open-count excludes them | Implemented | Closed counts as finished only when enabled |
+| 5.2 | Done/closed/archived do not block dependents; `next_task` skips them; open-count excludes them | Implemented | Closed counts as finished only when enabled; archived blockers resolve waits while edges stay stored |
 | 5.3 | Browser board with drag-and-drop between/within columns and persisted positions | Implemented | Web UI at `/` |
 | 5.3 | Multi-select and group move/tag/delete; per-column add button | Implemented | Web UI; column `+` limited to Backlog/To do, explicit `status` remains available via REST/MCP |
 | 5.3 | Task panel: fields, waits-on picker, comments, images, move-to-project, resizable/expandable | Implemented | Web UI |
 | 5.3 | Sidebar projects with drag reorder, archive/restore, archived group, settings/about | Implemented | Shared server state |
 | 5.3 | List view with sorting and grouping by status/priority | Implemented | Web UI |
-| 5.3 | Mobile-friendly layout: drawer sidebar, wrapping topbar, full-screen task panel, scrollable board/list | Implemented | Responsive CSS + sidebar drawer toggle; Home stacks on small screens |
+| 5.3 | Mobile-friendly layout: drawer sidebar, wrapping topbar, full-screen task panel, scrollable board/list | Implemented | Responsive CSS + sidebar drawer toggle; Home and Overview stack on small screens |
 | 5.3 | Stage timing history (created + each status move) and list Duration column (Doing→Done) | Implemented | Durable `task_stage_history`; `TaskOut` adds `doing_started_at`, `done_at`, `doing_to_done_seconds`; `TaskDetail` adds `stage_history` |
 | 5.3 | Task archive/restore (`archived` patch, `archived_at`, `is:archived` filter, Archived toggle/panel action) | Implemented | Hidden from board/list/search/next_task/open_count by default; direct fetch works; exports include archived; archived blockers resolve waits while preserving edges |
 | 5.3 | Cross-project Home dashboard (sidebar Home; fresh browser landing) | Implemented | Reuses GET /api/board?done=all across projects; excludes archived projects/tasks and done/closed; count strip plus Needs attention / In progress / Upcoming / Other open work (grouped by project); filter + human-only apply; task panel opens from rows and live events refresh |
 | 5.3 | Per-project Overview (view toggle beside Board/List) | Implemented | Reuses GET /api/board?done=all&project=<slug> + filter q; archived tasks excluded by default and shown only with an explicit `is:archived` filter; counts Open, Doing, Review, Done (7d), Overdue, Due this week, Blocked, Waiting, Needs human; sections Needs attention / In progress (doing/review, overlapping Needs attention) / Upcoming / Recently updated grouped by status; filter + human-only apply; archived project banner; task panel + live events integrate; no new backend endpoint |
 | 5.3 | Human-only filter toggle; filter/search box and keyboard shortcuts | Implemented | Per spec §5.3 |
 | 5.3 | Settings page: column/priority toggles, hidden properties, theme, EN/ZH language, retention, what's-new | Implemented | PWA/notification and editor settings excepted below |
-| 5.3 | Escalated, waiting, and taken_by badges; footer trust notice | Implemented | No-auth warning stated in UI |
+| 5.3 | Escalated, waiting, taken_by, archived, and blocked badges; footer trust notice | Implemented | No-auth warning stated in UI |
 | 5.3 | PWA install prompt and offline mode | Deferred | Server v1 omits; documented divergence |
 | 5.3 | OS/Web Push notifications | Deferred | Server v1 omits |
 | 5.3 | Opening descriptions/links in a local `file://` editor | Deferred | Server has no local editor; `file://` links stay plain text |
@@ -45,8 +45,8 @@ Status values: **Implemented**, **Deferred**, **Diverged**, **Not-applicable**.
 | 5.5 | MCP Streamable HTTP at `/mcp` with exactly eight tools | Implemented | §12.8 amended: added claim_task and release_task; no standalone comment/project/image/delete tools |
 | 5.5 | Keyed agent claims: next_task/claim_task return claim key; claim_task/release_task, blocked state, REST claim/release endpoints | Implemented | Claimed tasks lock mutating updates unless matching claim or force:true; comment-only allowed; claims end on leaving doing/archive/release; key never exposed |
 | 5.5 | Claim awareness: `claimed`/`blocked` in TaskOut; `is:claimed`/`is:blocked` filters; UI holder/blocked badges + release | Implemented | Coordination only, not security (no auth) |
-| 5.5 | `list_projects` excludes archived projects with no open tasks | Implemented | Returns slug/name/archived/open_count |
-| 5.5 | `list_tasks` / `get_task` honest filtering; done/closed only when requested | Implemented | Hidden columns/properties withheld |
+| 5.5 | `list_projects` excludes archived projects with no open tasks | Implemented | Returns slug/name/archived/open_count; open_count excludes done, closed, and archived tasks |
+| 5.5 | `list_tasks` / `get_task` honest filtering; done/closed and archived only when requested | Implemented | Archived requires non-negated `is:archived`; hidden columns/properties withheld |
 | 5.5 | `next_task` skips human, waiting, backlog, closed, archived; priority/due_date/position/created/id order; atomic claim sets doing + taken_by + claim key | Implemented | §12.4; due dates sort earliest first with undated last; response includes claim key |
 | 5.5 | `add_task` error surface for disabled columns/properties | Implemented | Tool errors name the refused field |
 | 5.5 | `update_task` atomic mutation + optional comment; oversize/empty/refused saves nothing | Implemented | Enforced in service layer shared with REST |
@@ -54,7 +54,7 @@ Status values: **Implemented**, **Deferred**, **Diverged**, **Not-applicable**.
 | 5.5 | Project resolution from caller git remote | Diverged | Server cannot see caller repo; agents pass `project` explicitly |
 | 5.6 | Shared filter grammar: AND, negation, quotes, all documented qualifiers, ranges, counts, dates, `id:` forms | Implemented | §12.6 semantics; parser/matcher shared by REST/MCP/UI |
 | 5.6 | Hidden properties cannot be filtered or bypassed | Implemented | Filter terms on hidden properties match nothing |
-| 5.7 | CLI thin HTTP client: `add`, `export` (md/json), `mcp`, `--version`, `--server`/`TSUGI_SERVER_URL` | Implemented | §12.10 export shape; single file output; export reads all statuses via `GET /api/tasks?all=true` (Implemented-after-fix in Task 9) with graceful fallback to `/api/board?done=all` on older servers |
+| 5.7 | CLI thin HTTP client: `add`, `export` (md/json), `mcp`, `--version`, `--server`/`TSUGI_SERVER_URL` | Implemented | §12.10 export shape; single file output; export reads all statuses including archived via `GET /api/tasks?all=true` (Implemented-after-fix in Task 9) with graceful fallback to `/api/board?done=all` on older servers; md/json include due, archived, and blocked metadata |
 | 5.7 | `connect`, `share`, `join`, `sync`, `service`, `update` subcommands | Diverged | Not present; central server deployment replaces them |
 | 5.7 | `mcp` subcommand prints MCP URL + client config snippets | Implemented | Claude Code, Codex, Gemini CLI snippets |
 | 5.8 | Server config via file/env/flags with defaults port 4242, listen, data_dir, mcp_http, retention, image cap, hosts | Implemented | Env wins over file; explicit flags override both |
@@ -69,13 +69,13 @@ Status values: **Implemented**, **Deferred**, **Diverged**, **Not-applicable**.
 | 12.1 | Immutable slug, unique slug generation, non-reused task numbers, collision renumber on move | Implemented | Public refs remain unique |
 | 12.2 | Column/priority toggles hide in place, direct fetch still works, emit settings.updated | Implemented | Stored data preserved exactly |
 | 12.3 | Permissive delete unblocks dependents; cycles/self-refs rejected; cross-project moves drop crossing edges; escalated clears only on status change; taken_by lifecycle | Implemented | Atomicity covers all refusals |
-| 12.4 | `next_task` eligible set, optional project scope, priority/position/created/id order, atomic claim | Implemented | Concurrency-tested |
+| 12.4 | `next_task` eligible set, optional project scope, priority/due_date/position/created/id order, atomic claim with key | Implemented | Concurrency-tested; claim key required for later mutations |
 | 12.5 | Hidden properties enforced in service layer for reads, writes, comments, filters; no data loss | Implemented | REST and MCP behave identically |
-| 12.6 | Plain-text search scope, count/date/id/priority semantics, explicit status queries | Implemented | Unknown qualifier treated as text |
+| 12.6 | Plain-text search scope, count/date/due/id/priority semantics, explicit status and state queries | Implemented | Includes `is:archived`, `is:claimed`, `is:blocked`; unknown qualifier treated as text |
 | 12.7 | Extended event kinds, two events for cross-project moves, retention precedence and oldest-first trim | Implemented | `from_project`/`to_project` fields |
 | 12.8 | MCP surface updated to eight tools (claim_task, release_task added); update_task mutation/comment rules plus claim lock/force; ledger baseline pinned 2026-12-25 | Implemented | This ledger seeded from that baseline; claim additions recorded above |
 | 12.9 | Root-path serving; hosts allow-list inert; `mcp_http=false` disables `/mcp` with 404; no stdio MCP mode | Diverged | Path-prefix/hosts and stdio are divergences; `mcp_http` toggle works |
-| 12.10 | CI publishes linux/darwin arm64/amd64 binaries; container runs server, binaries act as HTTP clients; single-file export | Implemented | Image build/run pending first CI tag or Pi deploy (no Docker on authoring host); export includes hidden-column tasks via explicit export read (Implemented-after-fix, Task 9) |
+| 12.10 | CI publishes linux/darwin arm64/amd64 binaries; container runs server, binaries act as HTTP clients; single-file export | Implemented | Image build/run pending first CI tag or Pi deploy (no Docker on authoring host); export includes hidden-column and archived tasks via explicit export read (Implemented-after-fix, Task 9) |
 
 ## Delivery and security (§6–§8)
 

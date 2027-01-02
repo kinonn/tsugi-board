@@ -185,6 +185,7 @@ const I18N = {
     whatsNew2: 'Task panel with safe Markdown preview, tags, waits-on picker, comments, image paste/drop upload, and move-to-project.',
     whatsNew3: 'Settings for columns, priority, property visibility, theme, language, and event retention — shared by every client.',
     whatsNew4: 'Agent surface: eight MCP tools over the same service rules as REST, including keyed claims. Anything hidden in settings is withheld from agents too.',
+    whatsNew5: 'New views and task fields: cross-project Home, per-project Overview, due dates, task archive/restore, and keyed claim locking.',
     aboutSection: 'About',
     aboutBody: 'TsugiBoard is a server-first kanban board for humans in a browser and coding agents over MCP. This build is original code.',
     aboutTrust: 'There is no login. Anyone who can reach this port can read and write the board, including agents over MCP. Deploy only on a trusted LAN or Tailscale tailnet.',
@@ -380,6 +381,7 @@ const I18N = {
     whatsNew2: '任务面板：安全 Markdown 预览、标签、等待任务选择器、评论、图片粘贴/拖放上传以及移动项目。',
     whatsNew3: '设置：列、优先级、属性可见性、主题、语言和事件保留数量，所有客户端共享。',
     whatsNew4: '代理接口：八个 MCP 工具与 REST 使用同一套业务规则，包括带密钥的领取。设置中隐藏的属性同样不会提供给代理。',
+    whatsNew5: '新视图与任务字段：跨项目主页、项目概览、截止日期、任务归档/恢复，以及带密钥的领取锁定。',
     aboutSection: '关于',
     aboutBody: 'TsugiBoard 是面向浏览器中的人类和通过 MCP 连接的编程代理的服务端优先看板。本实现为原创净室代码，未使用上游源码或资源。',
     aboutTrust: '没有登录。任何能访问此端口的人都可以读写看板，包括通过 MCP 的代理。请仅在可信 LAN 或 Tailscale 网络部署。',
@@ -2741,6 +2743,7 @@ function renderSettings() {
         <li>${escapeHTML(t('whatsNew2'))}</li>
         <li>${escapeHTML(t('whatsNew3'))}</li>
         <li>${escapeHTML(t('whatsNew4'))}</li>
+        <li>${escapeHTML(t('whatsNew5'))}</li>
       </ul>
     </section>
     <section class="settings-card" id="about">
