@@ -1073,6 +1073,43 @@ func TestClaimsViaREST(t *testing.T) {
 		t.Fatalf("force PATCH = %+v", forced)
 	}
 
+	// Pure position reorder is claim-locked; comment+position is too and
+	// must not save the comment when refused.
+	status, body = env.do(http.MethodPatch, "/api/tasks/"+url.PathEscape(task.Ref), map[string]any{"position": 7})
+	if status != http.StatusConflict {
+		t.Fatalf("position without claim status = %d body=%s, want 409", status, body)
+	}
+	status, body = env.do(http.MethodPatch, "/api/tasks/"+url.PathEscape(task.Ref), map[string]any{
+		"position": 7, "comment": "refused comment",
+	})
+	if status != http.StatusConflict {
+		t.Fatalf("position+comment without claim status = %d body=%s, want 409", status, body)
+	}
+	var detail struct {
+		Comments []service.CommentOut `json:"comments"`
+	}
+	env.doJSON(http.MethodGet, "/api/tasks/"+url.PathEscape(task.Ref), nil, http.StatusOK, &detail)
+	for _, c := range detail.Comments {
+		if c.Body == "refused comment" {
+			t.Fatalf("refused position+comment update saved the comment: %+v", detail.Comments)
+		}
+	}
+	var reordered service.TaskOut
+	env.doJSON(http.MethodPatch, "/api/tasks/"+url.PathEscape(task.Ref),
+		map[string]any{"position": 7, "claim": claimed.Claim}, http.StatusOK, &reordered)
+	if !reordered.Claimed || reordered.Blocked == false {
+		t.Fatalf("position with claim = %+v", reordered)
+	}
+	env.doJSON(http.MethodPatch, "/api/tasks/"+url.PathEscape(task.Ref),
+		map[string]any{"position": 8, "force": true, "comment": "forced reorder"}, http.StatusOK, &reordered)
+
+	// Release with a wrong key is rejected with 409.
+	status, body = env.do(http.MethodPost, "/api/tasks/"+url.PathEscape(task.Ref)+"/release",
+		map[string]any{"claim": "wrong"})
+	if status != http.StatusConflict {
+		t.Fatalf("release wrong key status = %d body=%s, want 409", status, body)
+	}
+
 	// Release with the key returns to todo and clears the claim.
 	var released struct {
 		Task service.TaskOut `json:"task"`

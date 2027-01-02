@@ -1,4 +1,4 @@
-// Package mcpserver exposes TsugiBoard's six MCP tools over Streamable HTTP.
+// Package mcpserver exposes TsugiBoard's eight MCP tools over Streamable HTTP.
 // Every tool is a thin adapter over internal/service so REST and MCP share the
 // same visibility, toggle, waits_on, claim, and atomic-update rules.
 package mcpserver
@@ -29,7 +29,7 @@ const updateTaskDescription = "Atomically apply a partial task update and/or app
 	"If the task is claimed, mutating updates must pass the claim key returned by next_task or claim_task (or force:true); comment-only updates are allowed without it. " +
 	handoffGuidance
 
-// New builds the Streamable HTTP MCP handler exposing exactly the six tools.
+// New builds the Streamable HTTP MCP handler exposing exactly the eight tools.
 func New(svc *service.Service) http.Handler {
 	s := mcp.NewServer(&mcp.Implementation{
 		Name:    "tsugi",

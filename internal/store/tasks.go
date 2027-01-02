@@ -110,30 +110,36 @@ func loadWaitsOnQ(ctx context.Context, q queryer, taskID int64) ([]int64, error)
 	return out, rows.Err()
 }
 
-func loadWaitRefsQ(ctx context.Context, q queryer, taskID int64) ([]string, error) {
+func loadWaitTargetsQ(ctx context.Context, q queryer, taskID int64) ([]WaitTarget, []string, error) {
 	rows, err := q.QueryContext(ctx,
-		`SELECT p.slug, t.number
+		`SELECT t.id, p.slug, t.number, t.status, t.archived_at
 		 FROM waits_on w
 		 JOIN tasks t ON t.id = w.waits_on_task_id
 		 JOIN projects p ON p.id = t.project_id
 		 WHERE w.task_id = ?
 		 ORDER BY w.waits_on_task_id ASC`, taskID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
-	out := []string{}
+	targets := []WaitTarget{}
+	refs := []string{}
 	for rows.Next() {
 		var (
-			slug   string
-			number int
+			target                       WaitTarget
+			slug, statusStr, archivedStr string
+			number                       int
 		)
-		if err := rows.Scan(&slug, &number); err != nil {
-			return nil, err
+		if err := rows.Scan(&target.ID, &slug, &number, &statusStr, &archivedStr); err != nil {
+			return nil, nil, err
 		}
-		out = append(out, fmt.Sprintf("%s#%d", slug, number))
+		target.Ref = fmt.Sprintf("%s#%d", slug, number)
+		target.Status = TaskStatus(statusStr)
+		target.Archived = archivedStr != ""
+		targets = append(targets, target)
+		refs = append(refs, target.Ref)
 	}
-	return out, rows.Err()
+	return targets, refs, rows.Err()
 }
 
 func (s *Store) loadWaitsOn(ctx context.Context, taskID int64) ([]int64, error) {
@@ -145,12 +151,13 @@ func attachWaitsQ(ctx context.Context, q queryer, tv *TaskView) error {
 	if err != nil {
 		return err
 	}
-	refs, err := loadWaitRefsQ(ctx, q, tv.ID)
+	targets, refs, err := loadWaitTargetsQ(ctx, q, tv.ID)
 	if err != nil {
 		return err
 	}
 	tv.Task.WaitsOn = waits
 	tv.WaitsOnRefs = refs
+	tv.WaitsOnTargets = targets
 	return nil
 }
 
