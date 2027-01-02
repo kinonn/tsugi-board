@@ -439,6 +439,7 @@ const state = {
   boardTasks: [],
   homeTasks: [],
   overviewTasks: [],
+  settingsReturnView: 'board',
   filterQuery: '',
   humanOnly: false,
   archivedOnly: false,
@@ -3111,9 +3112,13 @@ function renderOverview() {
     return;
   }
   const refMap = buildTaskRefMap(state.overviewTasks);
+  const bannerHTML = project.archived
+    ? `<div class="panel-banner">${escapeHTML(t('archivedBanner'))}</div>`
+    : '';
   const all = state.overviewTasks.filter((task) => !state.humanOnly || task.human);
   if (!all.length) {
-    el.innerHTML = `<div class="home-empty">${escapeHTML(state.filterQuery.trim() ? t('overviewEmptyFiltered') : t('overviewEmpty'))}</div>`;
+    const filtered = !!state.filterQuery.trim() || state.humanOnly;
+    el.innerHTML = `<div class="home-inner">${bannerHTML}<div class="home-empty">${escapeHTML(filtered ? t('overviewEmptyFiltered') : t('overviewEmpty'))}</div></div>`;
     return;
   }
   const today = localDateKey(new Date());
@@ -3137,7 +3142,12 @@ function renderOverview() {
     return picked;
   };
   const needs = take(needsAttention);
-  const inProgress = take((task) => task.status === 'doing' || task.status === 'review');
+  const inProgress = open
+    .filter((task) => task.status === 'doing' || task.status === 'review')
+    .sort(homeCompareTasks);
+  for (let i = remaining.length - 1; i >= 0; i--) {
+    if (remaining[i].status === 'doing' || remaining[i].status === 'review') remaining.splice(i, 1);
+  }
   const upcoming = take((task) => !!task.due_date && task.due_date >= today);
   const other = remaining;
 
@@ -3184,7 +3194,7 @@ function renderOverview() {
   }
 
   el.innerHTML = `<div class="home-inner">
-    ${project.archived ? `<div class="panel-banner">${escapeHTML(t('archivedBanner'))}</div>` : ''}
+    ${bannerHTML}
     ${countsHTML}
     ${homeSectionHTML('homeNeedsAttention', needs, refMap)}
     ${homeSectionHTML('homeInProgress', inProgress, refMap)}
@@ -3207,8 +3217,7 @@ async function loadOverview() {
   try {
     const data = await api(path);
     if (seq !== overviewRequestSeq) return;
-    state.overviewTasks = (Array.isArray(data.tasks) ? data.tasks : [])
-      .filter((task) => !task.archived_at);
+    state.overviewTasks = Array.isArray(data.tasks) ? data.tasks : [];
     hideFilterError();
     renderOverview();
   } catch (err) {
@@ -3223,7 +3232,7 @@ async function loadOverview() {
 async function refreshAfterTaskChange() {
   if (state.view === 'home') await loadHome();
   else if (state.view === 'overview') await loadOverview();
-  else await loadBoard();
+  else if (state.view === 'board' || state.view === 'list') await loadBoard();
 }
 
 /* ---- View switching ---- */
@@ -3257,7 +3266,28 @@ function setView(view) {
   }
 }
 
+async function returnFromSettings() {
+  const returnView = state.settingsReturnView || 'board';
+  if (returnView === 'home' || !state.activeProject) {
+    await openHome();
+    return;
+  }
+  if (returnView === 'overview') {
+    setView('overview');
+    await loadOverview();
+    return;
+  }
+  if (returnView === 'list') {
+    setView('list');
+    await loadBoard();
+    return;
+  }
+  setView('board');
+  await loadBoard();
+}
+
 function openSettingsSection(sectionId, buttonId) {
+  if (state.view !== 'settings') state.settingsReturnView = state.view;
   state.selectedIds.clear();
   state.selectionAnchor = null;
   renderBulkBar();
@@ -3428,12 +3458,9 @@ async function pollEvents() {
 function bindEvents() {
   const brand = $('brand-link');
   if (brand) {
-    brand.addEventListener('click', (e) => {
+    brand.addEventListener('click', async (e) => {
       e.preventDefault();
-      if (state.view === 'settings') {
-        if (state.activeProject) setView('board');
-        else openHome();
-      }
+      if (state.view === 'settings') await returnFromSettings();
       closeSidebar();
     });
   }
@@ -3772,9 +3799,10 @@ function bindEvents() {
     boardEl.addEventListener('mousedown', onBoardMouseDown);
   }
 
-  const homeEl = $('home-view');
-  if (homeEl) {
-    homeEl.addEventListener('click', (e) => {
+  for (const id of ['home-view', 'overview-view']) {
+    const viewEl = $(id);
+    if (!viewEl) continue;
+    viewEl.addEventListener('click', (e) => {
       const row = e.target.closest('.home-task');
       if (row) openTaskPanel(row.dataset.taskRef);
     });
@@ -3825,12 +3853,7 @@ function bindEvents() {
     });
     settingsEl.addEventListener('click', async (e) => {
       if (e.target.closest('#settings-back-btn')) {
-        if (state.activeProject) {
-          setView('board');
-          await loadBoard();
-        } else {
-          openHome();
-        }
+        await returnFromSettings();
         return;
       }
       if (e.target.closest('#settings-retention-save')) {
