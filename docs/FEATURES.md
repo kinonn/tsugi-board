@@ -14,7 +14,7 @@ Status values: **Implemented**, **Deferred**, **Diverged**, **Not-applicable**.
 |---|---|---|---|
 | 5.1 | Projects with name, archive state, mutable display name, immutable slug | Implemented | §12.1 slug generation and uniqueness |
 | 5.1 | Task public id `slug#number`; per-project numbers never reused | Implemented | §12.1; collision renumber on cross-project move |
-| 5.1 | Task fields: id, project, number, title, description, due_date, status, tags, url, human, priority, escalated, taken_by, waits_on, position, timestamps | Implemented | Stable TaskOut JSON; optional fields omitted when unset/hidden; due_date is date-only YYYY-MM-DD |
+| 5.1 | Task fields: id, project, number, title, description, due_date, status, tags, url, human, priority, escalated, taken_by, claimed, blocked, waits_on, position, timestamps | Implemented | Stable TaskOut JSON; optional fields omitted when unset/hidden; due_date is date-only YYYY-MM-DD; claim_key never exposed |
 | 5.1 | Comments with author and timestamps; 16 KiB body limit | Implemented | Oversize/empty rejected atomically in service layer |
 | 5.1 | Image attachments stored under the data volume and served by URL | Implemented | Upload cap configurable, default 10 MiB |
 | 5.1 | Append-only event log with configurable retention (default 1000) | Implemented | Retention precedence board > server > 1000 (§12.7) |
@@ -40,10 +40,12 @@ Status values: **Implemented**, **Deferred**, **Diverged**, **Not-applicable**.
 | 5.4 | Stable TaskOut contract with optional fields only when set | Implemented | OpenAPI schema + code projection |
 | 5.4 | `GET /api/events` long-poll with opaque cursor, `reset: true` on unknown/trimmed cursor, project filter | Implemented | §12.7 extra event kinds and two-event cross-project move |
 | 5.4 | `GET /api-docs` OpenAPI and `GET /healthz` 200 `ok` | Implemented | Embedded `docs/openapi.yaml` |
-| 5.5 | MCP Streamable HTTP at `/mcp` with exactly six tools | Implemented | §12.8; no standalone comment/project/image/delete tools |
+| 5.5 | MCP Streamable HTTP at `/mcp` with exactly eight tools | Implemented | §12.8 amended: added claim_task and release_task; no standalone comment/project/image/delete tools |
+| 5.5 | Keyed agent claims: next_task/claim_task return claim key; claim_task/release_task, blocked state, REST claim/release endpoints | Implemented | Claimed tasks lock mutating updates unless matching claim or force:true; comment-only allowed; claims end on leaving doing/archive/release; key never exposed |
+| 5.5 | Claim awareness: `claimed`/`blocked` in TaskOut; `is:claimed`/`is:blocked` filters; UI holder/blocked badges + release | Implemented | Coordination only, not security (no auth) |
 | 5.5 | `list_projects` excludes archived projects with no open tasks | Implemented | Returns slug/name/archived/open_count |
 | 5.5 | `list_tasks` / `get_task` honest filtering; done/closed only when requested | Implemented | Hidden columns/properties withheld |
-| 5.5 | `next_task` skips human, waiting, backlog, closed, archived; priority/due_date/position/created/id order; atomic claim sets doing + taken_by | Implemented | §12.4; due dates sort earliest first with undated last |
+| 5.5 | `next_task` skips human, waiting, backlog, closed, archived; priority/due_date/position/created/id order; atomic claim sets doing + taken_by + claim key | Implemented | §12.4; due dates sort earliest first with undated last; response includes claim key |
 | 5.5 | `add_task` error surface for disabled columns/properties | Implemented | Tool errors name the refused field |
 | 5.5 | `update_task` atomic mutation + optional comment; oversize/empty/refused saves nothing | Implemented | Enforced in service layer shared with REST |
 | 5.5 | Handoff guidance (Completed/Remaining/Verified/Next step; escalate = review+escalated) | Implemented | Guidance in tool descriptions; not enforced |
@@ -69,7 +71,7 @@ Status values: **Implemented**, **Deferred**, **Diverged**, **Not-applicable**.
 | 12.5 | Hidden properties enforced in service layer for reads, writes, comments, filters; no data loss | Implemented | REST and MCP behave identically |
 | 12.6 | Plain-text search scope, count/date/id/priority semantics, explicit status queries | Implemented | Unknown qualifier treated as text |
 | 12.7 | Extended event kinds, two events for cross-project moves, retention precedence and oldest-first trim | Implemented | `from_project`/`to_project` fields |
-| 12.8 | Exhaustive six-tool MCP surface; update_task mutation/comment rules; ledger baseline pinned 2026-12-25 | Implemented | This ledger seeded from that baseline |
+| 12.8 | MCP surface updated to eight tools (claim_task, release_task added); update_task mutation/comment rules plus claim lock/force; ledger baseline pinned 2026-12-25 | Implemented | This ledger seeded from that baseline; claim additions recorded above |
 | 12.9 | Root-path serving; hosts allow-list inert; `mcp_http=false` disables `/mcp` with 404; no stdio MCP mode | Diverged | Path-prefix/hosts and stdio are divergences; `mcp_http` toggle works |
 | 12.10 | CI publishes linux/darwin arm64/amd64 binaries; container runs server, binaries act as HTTP clients; single-file export | Implemented | Image build/run pending first CI tag or Pi deploy (no Docker on authoring host); export includes hidden-column tasks via explicit export read (Implemented-after-fix, Task 9) |
 
@@ -92,7 +94,7 @@ and real MCP client in `internal/e2e/e2e_test.go`:
 | Spec §11 criterion | Test |
 |---|---|
 | 2 Human flow: project/tasks (tags, priority, human, waits-on), column moves incl. backlog/closed, comments, image upload/fetch, every filter qualifier group, archive/restore + MCP exclusion | `TestSpec11HumanFlow` |
-| 3 Agent flow: six-tool MCP surface, `add_task`, `next_task` skips human/waiting/closed/backlog/done, atomic `update_task` handoff to review+escalated with clientInfo attribution, oversize/empty comment refusals save nothing | `TestSpec11AgentMCPFlow` |
+| 3 Agent flow: eight-tool MCP surface, `add_task`, `next_task` skips human/waiting/closed/backlog/done, claim key lock + atomic `update_task` handoff to review+escalated with clientInfo attribution, oversize/empty comment refusals save nothing | `TestSpec11AgentMCPFlow` |
 | 4 Events: PATCH move long-poll `task.moved` <=1s, unknown cursor `reset:true`, cross-project move two events under both projects, settings toggle `settings.updated` | `TestSpec11EventsLongPoll` |
 | 2/4 Toggles: backlog off excludes board/list while direct fetch works, re-enable restores order+priorities; hidden tags reject REST+MCP writes and omit reads | `TestSpec11ToggleHideRestore` |
 | 2/5 CLI: in-process `add` prints ref; md/json export contains task+comment and hidden-column tasks via all-status export read (Implemented-after-fix) | `TestSpec11CLIRoundTripAndExport` |

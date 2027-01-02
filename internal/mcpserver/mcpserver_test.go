@@ -98,7 +98,7 @@ func (e *testEnv) createProject(name string) string {
 	return p.Slug
 }
 
-func TestToolsListExactlySix(t *testing.T) {
+func TestToolsListExactlyEight(t *testing.T) {
 	env := newTestEnv(t, "claude-code")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -113,6 +113,8 @@ func TestToolsListExactlySix(t *testing.T) {
 		"next_task":     true,
 		"add_task":      true,
 		"update_task":   true,
+		"claim_task":    true,
+		"release_task":  true,
 	}
 	if len(res.Tools) != len(want) {
 		t.Fatalf("tools count = %d, want %d: %v", len(res.Tools), len(want), toolNames(res.Tools))
@@ -183,7 +185,8 @@ func TestAddNextUpdateGetHandoffRoundTrip(t *testing.T) {
 	}
 
 	var next struct {
-		Task *service.TaskOut `json:"task"`
+		Task  *service.TaskOut `json:"task"`
+		Claim string           `json:"claim"`
 	}
 	env.callOK("next_task", map[string]any{"project": "api"}, &next)
 	if next.Task == nil {
@@ -195,6 +198,9 @@ func TestAddNextUpdateGetHandoffRoundTrip(t *testing.T) {
 	if next.Task.TakenBy != "claude-code" {
 		t.Fatalf("taken_by = %q, want claude-code", next.Task.TakenBy)
 	}
+	if next.Claim == "" || !next.Task.Claimed {
+		t.Fatalf("next_task claim = %q task.claimed=%v, want keyed claim", next.Claim, next.Task.Claimed)
+	}
 
 	comment := "Completed: fixed parser\nRemaining: none\nVerified: go test\nNext step: human review"
 	var updated service.TaskOut
@@ -203,6 +209,7 @@ func TestAddNextUpdateGetHandoffRoundTrip(t *testing.T) {
 		"status":    "review",
 		"escalated": true,
 		"comment":   comment,
+		"claim":     next.Claim,
 	}, &updated)
 	if updated.Status != store.StatusReview || !updated.Escalated {
 		t.Fatalf("updated task = %+v, want review+escalated", updated)
@@ -526,5 +533,75 @@ func TestTaskArchiveViaMCP(t *testing.T) {
 	env.callOK("update_task", map[string]any{"ref": added.Ref, "archived": false}, &restored)
 	if restored.ArchivedAt != nil {
 		t.Fatalf("restored task still has archived_at: %+v", restored)
+	}
+}
+
+func TestClaimsViaMCP(t *testing.T) {
+	env := newTestEnv(t, "claude-code")
+	env.createProject("API")
+	var first, second service.TaskOut
+	env.callOK("add_task", map[string]any{"project": "api", "title": "First"}, &first)
+	env.callOK("add_task", map[string]any{"project": "api", "title": "Second"}, &second)
+
+	// next_task returns a claim key; mutating update without it is refused.
+	var next struct {
+		Task  *service.TaskOut `json:"task"`
+		Claim string           `json:"claim"`
+	}
+	env.callOK("next_task", map[string]any{"project": "api"}, &next)
+	if next.Task == nil || next.Claim == "" || !next.Task.Claimed {
+		t.Fatalf("next_task claim = %+v key=%q", next.Task, next.Claim)
+	}
+	ref := next.Task.Ref
+	if msg := env.callErr("update_task", map[string]any{"ref": ref, "title": "Hijack"}); !strings.Contains(msg, "claimed") {
+		t.Fatalf("locked update error = %q, want claimed message", msg)
+	}
+	// Comment-only update is allowed without key.
+	env.callOK("update_task", map[string]any{"ref": ref, "comment": "peer note"}, nil)
+	var blocked service.TaskOut
+	env.callOK("update_task", map[string]any{
+		"ref": ref, "claim": next.Claim, "blocked": true, "title": "First v2",
+	}, &blocked)
+	if !blocked.Blocked || !blocked.Claimed || blocked.Title != "First v2" {
+		t.Fatalf("claimed update = %+v", blocked)
+	}
+	var filtered struct {
+		Tasks []service.TaskOut `json:"tasks"`
+	}
+	env.callOK("list_tasks", map[string]any{"project": "api", "filter": "is:blocked"}, &filtered)
+	if len(filtered.Tasks) != 1 || filtered.Tasks[0].Ref != ref {
+		t.Fatalf("list_tasks is:blocked = %+v", filtered.Tasks)
+	}
+	// Releasing with the key hands it back to the queue.
+	var released struct {
+		Task service.TaskOut `json:"task"`
+	}
+	env.callOK("release_task", map[string]any{"ref": ref, "claim": next.Claim}, &released)
+	if released.Task.Status != store.StatusTodo || released.Task.Claimed || released.Task.Blocked {
+		t.Fatalf("released task = %+v", released.Task)
+	}
+
+	// claim_task claims a specific task; same client name without key cannot claim again.
+	var claimed struct {
+		Task  service.TaskOut `json:"task"`
+		Claim string          `json:"claim"`
+	}
+	env.callOK("claim_task", map[string]any{"ref": second.Ref}, &claimed)
+	if claimed.Claim == "" || !claimed.Task.Claimed || claimed.Task.Status != store.StatusDoing {
+		t.Fatalf("claim_task = %+v key=%q", claimed.Task, claimed.Claim)
+	}
+	if msg := env.callErr("claim_task", map[string]any{"ref": second.Ref}); !strings.Contains(msg, "claimed") {
+		t.Fatalf("duplicate claim error = %q, want claimed", msg)
+	}
+	var forced struct {
+		Task  service.TaskOut `json:"task"`
+		Claim string          `json:"claim"`
+	}
+	env.callOK("claim_task", map[string]any{"ref": second.Ref, "force": true}, &forced)
+	if forced.Claim == "" || forced.Claim == claimed.Claim {
+		t.Fatalf("force claim key = %q, want new key different from %q", forced.Claim, claimed.Claim)
+	}
+	if msg := env.callErr("update_task", map[string]any{"ref": second.Ref, "title": "Stale", "claim": claimed.Claim}); !strings.Contains(msg, "claimed") {
+		t.Fatalf("stale key update error = %q, want claimed", msg)
 	}
 }

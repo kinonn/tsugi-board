@@ -1029,3 +1029,57 @@ func TestTaskArchiveViaREST(t *testing.T) {
 		t.Fatalf("restored task still archived: %+v", restored)
 	}
 }
+
+func TestClaimsViaREST(t *testing.T) {
+	env := newTestEnv(t)
+	env.createProject("Claims")
+	task := env.createTask(map[string]any{"project": "claims", "title": "Locked"})
+
+	var claimed struct {
+		Task  service.TaskOut `json:"task"`
+		Claim string          `json:"claim"`
+	}
+	env.doJSON(http.MethodPost, "/api/tasks/"+url.PathEscape(task.Ref)+"/claim",
+		map[string]any{"agent": "claude"}, http.StatusCreated, &claimed)
+	if claimed.Claim == "" || !claimed.Task.Claimed || claimed.Task.TakenBy != "claude" {
+		t.Fatalf("claim response = %+v", claimed)
+	}
+	// Key is not in task JSON.
+	raw, _ := json.Marshal(claimed.Task)
+	if strings.Contains(string(raw), claimed.Claim) || strings.Contains(string(raw), "claim_key") {
+		t.Fatalf("claim key leaked in task JSON: %s", raw)
+	}
+
+	// Mutating PATCH without key is 409; comment-only allowed; key works.
+	status, body := env.do(http.MethodPatch, "/api/tasks/"+url.PathEscape(task.Ref), map[string]any{"title": "Hijack"})
+	if status != http.StatusConflict {
+		t.Fatalf("unclaimed PATCH status = %d body=%s, want 409", status, body)
+	}
+	status, body = env.do(http.MethodPatch, "/api/tasks/"+url.PathEscape(task.Ref), map[string]any{"comment": "peer note"})
+	if status != http.StatusOK {
+		t.Fatalf("comment-only PATCH status = %d body=%s, want 200", status, body)
+	}
+	var blocked service.TaskOut
+	env.doJSON(http.MethodPatch, "/api/tasks/"+url.PathEscape(task.Ref),
+		map[string]any{"claim": claimed.Claim, "blocked": true}, http.StatusOK, &blocked)
+	if !blocked.Blocked || !blocked.Claimed {
+		t.Fatalf("blocked PATCH = %+v", blocked)
+	}
+	// Human force override works.
+	var forced service.TaskOut
+	env.doJSON(http.MethodPatch, "/api/tasks/"+url.PathEscape(task.Ref),
+		map[string]any{"force": true, "title": "Human edit"}, http.StatusOK, &forced)
+	if forced.Title != "Human edit" || !forced.Claimed {
+		t.Fatalf("force PATCH = %+v", forced)
+	}
+
+	// Release with the key returns to todo and clears the claim.
+	var released struct {
+		Task service.TaskOut `json:"task"`
+	}
+	env.doJSON(http.MethodPost, "/api/tasks/"+url.PathEscape(task.Ref)+"/release",
+		map[string]any{"agent": "claude", "claim": claimed.Claim}, http.StatusOK, &released)
+	if released.Task.Status != store.StatusTodo || released.Task.Claimed || released.Task.TakenBy != "" {
+		t.Fatalf("release response = %+v", released.Task)
+	}
+}

@@ -823,6 +823,12 @@ textarea:focus {
   border: 1px solid var(--border);
 }
 
+.badge-blocked {
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-weight: 600;
+}
+
 .panel-banner {
   padding: 6px 9px;
   border-radius: 6px;

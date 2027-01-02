@@ -23,9 +23,10 @@ const handoffGuidance = "Handoff comments should use the shape: Completed / Rema
 	"To hand back to an agent queue, set status to \"todo\" with a comment explaining how to resume."
 
 const updateTaskDescription = "Atomically apply a partial task update and/or append a comment. " +
-	"Mutable fields: title, description, due_date, status, tags, url, human, priority, project, waits_on, escalated, archived. " +
+	"Mutable fields: title, description, due_date, status, tags, url, human, priority, project, waits_on, escalated, archived, blocked. " +
 	"A comment may be supplied alone or alongside mutations and is saved in the same transaction as the update; " +
 	"at least one mutation or a comment is required, and any refusal saves nothing. " +
+	"If the task is claimed, mutating updates must pass the claim key returned by next_task or claim_task (or force:true); comment-only updates are allowed without it. " +
 	handoffGuidance
 
 // New builds the Streamable HTTP MCP handler exposing exactly the six tools.
@@ -34,7 +35,7 @@ func New(svc *service.Service) http.Handler {
 		Name:    "tsugi",
 		Version: "0.1.0",
 	}, &mcp.ServerOptions{
-		Instructions: "TsugiBoard agent board. " + handoffGuidance,
+		Instructions: "TsugiBoard agent board. Claims: next_task or claim_task returns a claim key; keep it and pass claim to mutating update_task calls until done. " + handoffGuidance,
 	})
 	registerTools(s, svc)
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, nil)
@@ -171,8 +172,9 @@ func registerTools(s *mcp.Server, svc *service.Service) {
 	s.AddTool(&mcp.Tool{
 		Name: "next_task",
 		Description: "Claim the highest-priority eligible todo task, optionally scoped to a project. " +
-			"Skips human tasks, tasks waiting on unfinished blockers, hidden/disabled columns, and archived projects; " +
-			"taking it sets status to doing and taken_by to this MCP client name (fallback \"agent\"). " +
+			"Skips human tasks, tasks waiting on unfinished blockers, archived tasks, hidden/disabled columns, and archived projects; " +
+			"taking it sets status to doing, taken_by to this MCP client name (fallback \"agent\"), and returns a claim key. " +
+			"Keep the key and pass it as claim to mutating update_task calls until done. " +
 			"Returns {task:null} when nothing is eligible. " + handoffGuidance,
 		InputSchema: schema(map[string]any{
 			"project": strProp("Project slug (optional)."),
@@ -184,17 +186,75 @@ func registerTools(s *mcp.Server, svc *service.Service) {
 		if err := decodeArgs(req, &in); err != nil {
 			return toolError(err.Error()), nil
 		}
-		task, err := svc.NextTask(ctx, in.Project, clientName(req))
+		task, claim, err := svc.NextTaskClaim(ctx, in.Project, clientName(req))
 		if errors.Is(err, service.ErrNoTask) {
 			return toolResult(struct {
-				Task *service.TaskOut `json:"task"`
+				Task  *service.TaskOut `json:"task"`
+				Claim string           `json:"claim,omitempty"`
 			}{Task: nil})
 		}
 		if err != nil {
 			return toolError(err.Error()), nil
 		}
 		return toolResult(struct {
-			Task *service.TaskOut `json:"task"`
+			Task  *service.TaskOut `json:"task"`
+			Claim string           `json:"claim,omitempty"`
+		}{Task: task, Claim: claim})
+	})
+
+	s.AddTool(&mcp.Tool{
+		Name: "claim_task",
+		Description: "Claim a specific todo task before working on it. Moves it to doing, sets taken_by to this MCP client name " +
+			"(fallback \"agent\"), and returns {task, claim}. Refused for human-owned, waiting, archived, or non-todo tasks. " +
+			"Refused while another session holds the task unless force:true takes it over. Passing the existing claim key resumes your blocked claim.",
+		InputSchema: schema(map[string]any{
+			"ref":   strProp("Task reference: slug#number or numeric id."),
+			"claim": strProp("Optional existing claim key to resume your own blocked claim."),
+			"force": boolProp("Take over another session's claim (use only when its agent left it behind)."),
+		}, "ref"),
+	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var in struct {
+			Ref   string `json:"ref"`
+			Claim string `json:"claim"`
+			Force bool   `json:"force"`
+		}
+		if err := decodeArgs(req, &in); err != nil {
+			return toolError(err.Error()), nil
+		}
+		task, claim, err := svc.ClaimTask(ctx, service.TaskRef(in.Ref), clientName(req), in.Claim, in.Force)
+		if err != nil {
+			return toolError(err.Error()), nil
+		}
+		return toolResult(struct {
+			Task  service.TaskOut `json:"task"`
+			Claim string          `json:"claim"`
+		}{Task: task, Claim: claim})
+	})
+
+	s.AddTool(&mcp.Tool{
+		Name: "release_task",
+		Description: "Release your claim on a task and return it to todo for another agent. Needs the claim key returned by " +
+			"next_task/claim_task unless force:true. Returns {task}.",
+		InputSchema: schema(map[string]any{
+			"ref":   strProp("Task reference: slug#number or numeric id."),
+			"claim": strProp("The claim key for this task."),
+			"force": boolProp("Release any session's claim (use when the holder is gone)."),
+		}, "ref"),
+	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var in struct {
+			Ref   string `json:"ref"`
+			Claim string `json:"claim"`
+			Force bool   `json:"force"`
+		}
+		if err := decodeArgs(req, &in); err != nil {
+			return toolError(err.Error()), nil
+		}
+		task, err := svc.ReleaseTask(ctx, service.TaskRef(in.Ref), clientName(req), in.Claim, in.Force)
+		if err != nil {
+			return toolError(err.Error()), nil
+		}
+		return toolResult(struct {
+			Task service.TaskOut `json:"task"`
 		}{Task: task})
 	})
 
@@ -265,6 +325,9 @@ func registerTools(s *mcp.Server, svc *service.Service) {
 			"waits_on":    strArrayProp("Optional replacement waits_on refs."),
 			"escalated":   boolProp("Whether the task is escalated to a human."),
 			"archived":    boolProp("True archives the task (hidden from board/search/default lists); false restores it."),
+			"blocked":     boolProp("Mark a claimed task blocked (requires the claim key)."),
+			"claim":       strProp("Claim key for mutating a claimed task (or empty when not claimed)."),
+			"force":       boolProp("Override a claim without its key (use sparingly; ends nothing by itself)."),
 			"comment":     strProp("Optional comment saved atomically with the update (max 16 KiB, non-empty when present)."),
 		}, "ref"),
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -282,6 +345,9 @@ func registerTools(s *mcp.Server, svc *service.Service) {
 			WaitsOn     *[]string         `json:"waits_on"`
 			Escalated   *bool             `json:"escalated"`
 			Archived    *bool             `json:"archived"`
+			Blocked     *bool             `json:"blocked"`
+			Claim       string            `json:"claim"`
+			Force       bool              `json:"force"`
 			Comment     *string           `json:"comment"`
 		}
 		if err := decodeArgs(req, &in); err != nil {
@@ -300,6 +366,9 @@ func registerTools(s *mcp.Server, svc *service.Service) {
 			WaitsOn:     in.WaitsOn,
 			Escalated:   in.Escalated,
 			Archived:    in.Archived,
+			Blocked:     in.Blocked,
+			Claim:       in.Claim,
+			Force:       in.Force,
 		}, in.Comment, clientName(req))
 		if err != nil {
 			return toolError(err.Error()), nil

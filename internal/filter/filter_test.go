@@ -455,3 +455,32 @@ func TestIsArchivedQualifier(t *testing.T) {
 		}
 	}
 }
+
+func TestIsClaimedAndBlockedQualifiers(t *testing.T) {
+	settings := store.DefaultSettings()
+	claimed := billingTask()
+	claimed.ClaimKey = "secret"
+	claimed.Blocked = true
+	unclaimed := billingTask()
+	cases := []struct {
+		query string
+		task  store.TaskView
+		want  bool
+	}{
+		{query: "is:claimed", task: claimed, want: true},
+		{query: "is:claimed", task: unclaimed, want: false},
+		{query: "is:blocked", task: claimed, want: true},
+		{query: "is:blocked", task: unclaimed, want: false},
+		{query: "is:claimed is:blocked", task: claimed, want: true},
+		{query: "-is:blocked", task: unclaimed, want: true},
+	}
+	for _, c := range cases {
+		expr, err := filter.Parse(c.query)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", c.query, err)
+		}
+		if got := filter.Match(expr, c.task, nil, 0, settings); got != c.want {
+			t.Errorf("Match(%q) = %v, want %v", c.query, got, c.want)
+		}
+	}
+}

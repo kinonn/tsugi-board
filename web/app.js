@@ -65,6 +65,9 @@ const I18N = {
     taskArchived: 'Task archived.',
     taskRestored: 'Task restored.',
     taskArchivedBanner: 'This task is archived. Restore it to show it on the board again.',
+    blocked: 'Blocked',
+    releaseClaim: 'Release claim',
+    claimReleased: 'Claim released.',
     confirmDeleteTask: 'Delete task "{title}"?',
     confirmDeleteSelected: 'Delete {n} selected task(s)? This cannot be undone.',
     newTaskIn: 'New task in {column}',
@@ -236,6 +239,9 @@ const I18N = {
     taskArchived: '任务已归档。',
     taskRestored: '任务已恢复。',
     taskArchivedBanner: '此任务已归档。恢复后会重新显示在看板上。',
+    blocked: '已阻塞',
+    releaseClaim: '释放领取',
+    claimReleased: '已释放领取。',
     confirmDeleteTask: '删除任务“{title}”？',
     confirmDeleteSelected: '删除选中的 {n} 个任务？此操作无法撤销。',
     newTaskIn: '在{column}中新建任务',
@@ -1234,6 +1240,7 @@ function taskCardHTML(task, refMap) {
   const dueBadge = dueBadgeHTML(task);
   if (dueBadge) badges.push(dueBadge);
   if (task.archived_at) badges.push(`<span class="badge badge-archived">${escapeHTML(t('archived'))}</span>`);
+  if (task.blocked) badges.push(`<span class="badge badge-blocked">${escapeHTML(t('blocked'))}</span>`);
   if (task.human) badges.push(`<span class="badge badge-human">${escapeHTML(t('human'))}</span>`);
   if (task.escalated) badges.push(`<span class="badge badge-escalated">${escapeHTML(t('escalated'))}</span>`);
   if (!isHidden('comments') && task.comments) {
@@ -1401,7 +1408,7 @@ async function applyTaskMove(ids, targetStatus, beforeId) {
   if (!patches.length) return;
   try {
     for (const item of patches) {
-      await api('/api/tasks/' + encodeURIComponent(item.ref), { method: 'PATCH', body: item.patch });
+      await api('/api/tasks/' + encodeURIComponent(item.ref), { method: 'PATCH', body: Object.assign({ force: true }, item.patch) });
     }
   } catch (err) {
     showToast(err.message, 'error');
@@ -1430,7 +1437,7 @@ async function bulkTagSelected(rawTag) {
       const existing = Array.isArray(task.tags) ? task.tags.slice() : [];
       if (existing.includes(tag)) continue;
       existing.push(tag);
-      await api('/api/tasks/' + encodeURIComponent(task.ref), { method: 'PATCH', body: { tags: existing } });
+      await api('/api/tasks/' + encodeURIComponent(task.ref), { method: 'PATCH', body: { tags: existing, force: true } });
     }
     showToast(t('saved'), 'ok');
   } catch (err) {
@@ -1704,6 +1711,8 @@ function listRowHTML(task, cols, colStyle, refMap) {
         const dueBadge = dueBadgeHTML(task);
         if (dueBadge) badges.push(dueBadge);
         if (task.archived_at) badges.push(`<span class="badge badge-archived">${escapeHTML(t('archived'))}</span>`);
+        if (task.blocked) badges.push(`<span class="badge badge-blocked">${escapeHTML(t('blocked'))}</span>`);
+        if (task.claimed && task.taken_by) badges.push(`<span class="badge">${escapeHTML(t('takenBy'))} ${escapeHTML(task.taken_by)}</span>`);
         if (task.escalated) badges.push(`<span class="badge badge-escalated">${escapeHTML(t('escalated'))}</span>`);
         if (waiting) badges.push(`<span class="badge">${escapeHTML(t('waitingOn'))}</span>`);
         return `<div class="col-title list-title-cell"><span class="list-title-text" title="${escapeAttr(task.title)}">${escapeHTML(task.title)}</span>${badges.join('')}</div>`;
@@ -2151,6 +2160,8 @@ function renderPanel() {
       ${task.archived_at ? `<span class="badge badge-archived">${escapeHTML(t('archived'))}</span>` : ''}
       ${task.escalated ? `<span class="badge badge-escalated">${escapeHTML(t('escalated'))}</span>` : ''}
       ${task.taken_by ? `<span class="badge">${escapeHTML(t('takenBy'))} ${escapeHTML(task.taken_by)}</span>` : ''}
+      ${task.blocked ? `<span class="badge badge-blocked">${escapeHTML(t('blocked'))}</span>` : ''}
+      ${task.claimed ? `<button type="button" id="panel-release-btn" class="btn btn-small">${escapeHTML(t('releaseClaim'))}</button>` : ''}
     </div>
     ${descriptionHTML}
     ${tagsHTML}
@@ -2364,7 +2375,7 @@ async function savePanel(opts) {
   if (btn) btn.disabled = true;
   hidePanelError();
   try {
-    const out = await api('/api/tasks/' + encodeURIComponent(ref), { method: 'PATCH', body: patch });
+    const out = await api('/api/tasks/' + encodeURIComponent(ref), { method: 'PATCH', body: Object.assign({ force: true }, patch) });
     state.panel.dirty = false;
     if (opts.close) {
       closePanel();
@@ -2427,11 +2438,28 @@ async function togglePanelArchive() {
   const patch = collectPanelPatch(null, { archived: archive });
   hidePanelError();
   try {
-    await api('/api/tasks/' + encodeURIComponent(state.panel.ref), { method: 'PATCH', body: patch });
+    await api('/api/tasks/' + encodeURIComponent(state.panel.ref), { method: 'PATCH', body: Object.assign({ force: true }, patch) });
     state.panel.dirty = false;
     await reloadPanelDetail(true);
     await loadBoard();
     showToast(t(archive ? 'taskArchived' : 'taskRestored'), 'ok');
+  } catch (err) {
+    showPanelError(err.message);
+    showToast(err.message, 'error');
+  }
+}
+
+async function releasePanelClaim() {
+  if (!state.panel.open || !state.panel.detail) return;
+  hidePanelError();
+  try {
+    await api('/api/tasks/' + encodeURIComponent(state.panel.ref) + '/release', {
+      method: 'POST',
+      body: { force: true, agent: 'human' },
+    });
+    await reloadPanelDetail(true);
+    await loadBoard();
+    showToast(t('claimReleased'), 'ok');
   } catch (err) {
     showPanelError(err.message);
     showToast(err.message, 'error');
@@ -3447,6 +3475,10 @@ function bindEvents() {
       }
       if (e.target.closest('#panel-archive-btn')) {
         togglePanelArchive();
+        return;
+      }
+      if (e.target.closest('#panel-release-btn')) {
+        releasePanelClaim();
         return;
       }
       if (e.target.closest('#panel-close-btn')) {

@@ -5,7 +5,10 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"sort"
@@ -24,7 +27,31 @@ var (
 	ErrValidation     = errors.New("service: validation failed")
 	ErrCycle          = errors.New("service: waits_on cycle")
 	ErrHiddenProperty = errors.New("service: hidden property")
+	ErrClaimed        = errors.New("service: task is claimed")
 )
+
+func newClaimKey() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+func claimKeyMatches(want, got string) bool {
+	if want == "" || got == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(want), []byte(got)) == 1
+}
+
+func claimedError(tv store.TaskView) error {
+	holder := strings.TrimSpace(tv.TakenBy)
+	if holder == "" {
+		holder = "another session"
+	}
+	return fmt.Errorf("%w: held by %s; pass its claim key or force:true", ErrClaimed, holder)
+}
 
 const maxCommentBytes = 16384
 
@@ -61,6 +88,8 @@ type TaskOut struct {
 	Priority           *string          `json:"priority,omitempty"`
 	Escalated          bool             `json:"escalated,omitempty"`
 	TakenBy            string           `json:"taken_by,omitempty"`
+	Claimed            bool             `json:"claimed,omitempty"`
+	Blocked            bool             `json:"blocked,omitempty"`
 	WaitingOn          []string         `json:"waiting_on,omitempty"`
 	WaitsOn            []string         `json:"waits_on,omitempty"`
 	CreatedAt          time.Time        `json:"created_at"`
@@ -118,6 +147,11 @@ type Patch struct {
 	WaitsOn     *[]string         `json:"waits_on,omitempty"`
 	Escalated   *bool             `json:"escalated,omitempty"`
 	Archived    *bool             `json:"archived,omitempty"`
+	Blocked     *bool             `json:"blocked,omitempty"`
+	// Claim and Force are control fields for mutating a claimed task; they are
+	// never persisted.
+	Claim string `json:"claim,omitempty"`
+	Force bool   `json:"force,omitempty"`
 }
 
 func taskArchived(t store.TaskView) bool {
@@ -225,6 +259,8 @@ func Project(t store.TaskView, comments []store.Comment, settings store.Settings
 		Human:     t.Human,
 		Escalated: t.Escalated,
 		TakenBy:   t.TakenBy,
+		Claimed:   t.ClaimKey != "",
+		Blocked:   t.Blocked,
 		CreatedAt: t.CreatedAt,
 		UpdatedAt: t.UpdatedAt,
 	}
@@ -1066,10 +1102,19 @@ func (s *Service) Board(ctx context.Context, project, query string, doneAll ...b
 }
 
 // NextTask atomically selects and claims the highest-priority eligible todo
-// task (non-human, not waiting, project not archived) by moving it to doing
-// and setting taken_by. Two concurrent callers can never receive the same task.
+// task and returns it. The claim key is returned by NextTaskClaim.
 func (s *Service) NextTask(ctx context.Context, project string, caller string) (*TaskOut, error) {
+	out, _, err := s.NextTaskClaim(ctx, project, caller)
+	return out, err
+}
+
+// NextTaskClaim atomically selects and claims the highest-priority eligible
+// todo task (non-human, not waiting, not archived, project not archived) by
+// moving it to doing, setting taken_by, and minting a claim key. Two
+// concurrent callers can never receive the same task.
+func (s *Service) NextTaskClaim(ctx context.Context, project string, caller string) (*TaskOut, string, error) {
 	var out *TaskOut
+	var claim string
 	projectSlug := strings.TrimSpace(project)
 	err := s.store.WithTx(ctx, func(tx *sql.Tx) error {
 		settings, err := s.store.GetSettingsTx(ctx, tx)
@@ -1134,10 +1179,14 @@ func (s *Service) NextTask(ctx context.Context, project string, caller string) (
 		}
 		for _, cand := range candidates {
 			now := time.Now().UTC()
+			key, err := newClaimKey()
+			if err != nil {
+				return err
+			}
 			res, err := tx.ExecContext(ctx,
-				`UPDATE tasks SET status = ?, taken_by = ?, updated_at = ?
-				 WHERE id = ? AND status = ? AND human = 0`,
-				string(store.StatusDoing), takenBy, now.UTC().Format(time.RFC3339Nano),
+				`UPDATE tasks SET status = ?, taken_by = ?, claim_key = ?, blocked = 0, updated_at = ?
+				 WHERE id = ? AND status = ? AND human = 0 AND archived_at = ''`,
+				string(store.StatusDoing), takenBy, key, now.UTC().Format(time.RFC3339Nano),
 				cand.ID, string(store.StatusTodo),
 			)
 			if err != nil {
@@ -1171,12 +1220,226 @@ func (s *Service) NextTask(ctx context.Context, project string, caller string) (
 			}
 			item := Project(fresh, nil, settings)
 			out = &item
+			claim = key
 			return nil
 		}
 		return ErrNoTask
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	return out, claim, nil
+}
+
+// ClaimTask claims a specific todo task for caller and returns the task plus
+// its claim key. Supplying the matching key resumes a blocked claim; force
+// takes over any existing claim and mints a new key.
+func (s *Service) ClaimTask(ctx context.Context, ref TaskRef, caller, claimKey string, force bool) (TaskOut, string, error) {
+	caller = strings.TrimSpace(caller)
+	if caller == "" {
+		caller = "agent"
+	}
+	var out TaskOut
+	var key string
+	err := s.store.WithTx(ctx, func(tx *sql.Tx) error {
+		settings, err := s.store.GetSettingsTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		tv, err := s.taskTx(ctx, tx, ref)
+		if err != nil {
+			return err
+		}
+		if taskArchived(tv) {
+			return fmt.Errorf("%w: task is archived; restore it before claiming", ErrValidation)
+		}
+		project, err := s.store.GetProjectBySlugTx(ctx, tx, viewSlug(tv))
+		if err != nil {
+			return err
+		}
+		if project.Archived {
+			return fmt.Errorf("%w: project is archived", ErrValidation)
+		}
+		now := time.Now().UTC()
+
+		if tv.ClaimKey != "" {
+			if claimKeyMatches(tv.ClaimKey, claimKey) {
+				// Resuming your own claim: back to working.
+				tv.Task.Blocked = false
+				tv.Task.TakenBy = caller
+				tv.Task.UpdatedAt = now
+				if err := s.store.UpdateTaskRowTx(ctx, tx, tv.Task); err != nil {
+					return err
+				}
+				if _, err := s.store.AppendEventTx(ctx, tx, store.Event{
+					Kind:        store.EventTaskUpdated,
+					TaskRef:     viewRef(tv),
+					ProjectSlug: viewSlug(tv),
+					Author:      caller,
+					TaskID:      tv.ID,
+					ProjectID:   tv.ProjectID,
+				}); err != nil {
+					return err
+				}
+				fresh, err := s.store.GetTaskTx(ctx, tx, tv.ID)
+				if err != nil {
+					return err
+				}
+				out = Project(fresh, nil, settings)
+				key = tv.ClaimKey
+				return nil
+			}
+			if !force {
+				return claimedError(tv)
+			}
+		}
+
+		// New claim or force takeover.
+		if tv.ClaimKey == "" {
+			if tv.Human {
+				return fmt.Errorf("%w: human-owned tasks cannot be claimed", ErrValidation)
+			}
+			if tv.Status != store.StatusTodo {
+				return fmt.Errorf("%w: only todo tasks can be claimed", ErrValidation)
+			}
+			views, err := s.store.ListTaskViewsTx(ctx, tx)
+			if err != nil {
+				return err
+			}
+			byID, _ := indexViews(views)
+			if blockedByWaits(tv, byID, settings) {
+				return fmt.Errorf("%w: task is waiting on unfinished blockers", ErrValidation)
+			}
+		}
+		newKey, err := newClaimKey()
+		if err != nil {
+			return err
+		}
+		oldStatus := tv.Status
+		statusChanged := oldStatus != store.StatusDoing
+		tv.Task.ClaimKey = newKey
+		tv.Task.Blocked = false
+		tv.Task.TakenBy = caller
+		tv.Task.Status = store.StatusDoing
+		tv.Task.UpdatedAt = now
+		if statusChanged {
+			tv.Task.Escalated = false
+		}
+		if err := s.store.UpdateTaskRowTx(ctx, tx, tv.Task); err != nil {
+			return err
+		}
+		if statusChanged {
+			if err := s.store.AppendStageHistoryTx(ctx, tx, tv.ID, store.StatusDoing, now); err != nil {
+				return err
+			}
+			if _, err := s.store.AppendEventTx(ctx, tx, store.Event{
+				Kind:        store.EventTaskMoved,
+				TaskRef:     viewRef(tv),
+				ProjectSlug: viewSlug(tv),
+				From:        string(oldStatus),
+				To:          string(store.StatusDoing),
+				Author:      caller,
+				TaskID:      tv.ID,
+				ProjectID:   tv.ProjectID,
+			}); err != nil {
+				return err
+			}
+		} else {
+			if _, err := s.store.AppendEventTx(ctx, tx, store.Event{
+				Kind:        store.EventTaskUpdated,
+				TaskRef:     viewRef(tv),
+				ProjectSlug: viewSlug(tv),
+				Author:      caller,
+				TaskID:      tv.ID,
+				ProjectID:   tv.ProjectID,
+			}); err != nil {
+				return err
+			}
+		}
+		fresh, err := s.store.GetTaskTx(ctx, tx, tv.ID)
+		if err != nil {
+			return err
+		}
+		out = Project(fresh, nil, settings)
+		key = newKey
+		return nil
+	})
+	if err != nil {
+		return TaskOut{}, "", err
+	}
+	return out, key, nil
+}
+
+// ReleaseTask clears a claim and returns the task to todo. A held claim needs
+// its matching key unless force is true. Emits task.moved/task.updated.
+func (s *Service) ReleaseTask(ctx context.Context, ref TaskRef, caller, claimKey string, force bool) (TaskOut, error) {
+	caller = strings.TrimSpace(caller)
+	if caller == "" {
+		caller = "human"
+	}
+	var out TaskOut
+	err := s.store.WithTx(ctx, func(tx *sql.Tx) error {
+		settings, err := s.store.GetSettingsTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		tv, err := s.taskTx(ctx, tx, ref)
+		if err != nil {
+			return err
+		}
+		if tv.ClaimKey == "" {
+			return fmt.Errorf("%w: task is not claimed", ErrValidation)
+		}
+		if !force && !claimKeyMatches(tv.ClaimKey, claimKey) {
+			return claimedError(tv)
+		}
+		now := time.Now().UTC()
+		oldStatus := tv.Status
+		tv.Task.ClaimKey = ""
+		tv.Task.Blocked = false
+		tv.Task.TakenBy = ""
+		tv.Task.Status = store.StatusTodo
+		tv.Task.UpdatedAt = now
+		if err := s.store.UpdateTaskRowTx(ctx, tx, tv.Task); err != nil {
+			return err
+		}
+		if oldStatus != store.StatusTodo {
+			if err := s.store.AppendStageHistoryTx(ctx, tx, tv.ID, store.StatusTodo, now); err != nil {
+				return err
+			}
+			if _, err := s.store.AppendEventTx(ctx, tx, store.Event{
+				Kind:        store.EventTaskMoved,
+				TaskRef:     viewRef(tv),
+				ProjectSlug: viewSlug(tv),
+				From:        string(oldStatus),
+				To:          string(store.StatusTodo),
+				Author:      caller,
+				TaskID:      tv.ID,
+				ProjectID:   tv.ProjectID,
+			}); err != nil {
+				return err
+			}
+		} else {
+			if _, err := s.store.AppendEventTx(ctx, tx, store.Event{
+				Kind:        store.EventTaskUpdated,
+				TaskRef:     viewRef(tv),
+				ProjectSlug: viewSlug(tv),
+				Author:      caller,
+				TaskID:      tv.ID,
+				ProjectID:   tv.ProjectID,
+			}); err != nil {
+				return err
+			}
+		}
+		fresh, err := s.store.GetTaskTx(ctx, tx, tv.ID)
+		if err != nil {
+			return err
+		}
+		out = Project(fresh, nil, settings)
+		return nil
+	})
+	if err != nil {
+		return TaskOut{}, err
 	}
 	return out, nil
 }
@@ -1195,7 +1458,7 @@ func (s *Service) UpdateTask(ctx context.Context, ref TaskRef, patch Patch, comm
 	hasPatch := patch.Title != nil || patch.Description != nil || patch.DueDate != nil ||
 		patch.Status != nil || patch.Tags != nil || patch.URL != nil || patch.Human != nil ||
 		patch.Priority != nil || patch.Project != nil || patch.WaitsOn != nil ||
-		patch.Escalated != nil || patch.Archived != nil
+		patch.Escalated != nil || patch.Archived != nil || patch.Blocked != nil
 	if !hasPatch && comment == nil {
 		return TaskOut{}, fmt.Errorf("%w: empty update", ErrValidation)
 	}
@@ -1215,6 +1478,9 @@ func (s *Service) UpdateTask(ctx context.Context, ref TaskRef, patch Patch, comm
 		}
 		old := tv.Task
 		oldSlug := viewSlug(tv)
+		if hasPatch && old.ClaimKey != "" && !patch.Force && !claimKeyMatches(old.ClaimKey, patch.Claim) {
+			return claimedError(tv)
+		}
 
 		if patch.Description != nil && hiddenProperty(settings, "description") {
 			return hiddenErr("description")
@@ -1262,6 +1528,12 @@ func (s *Service) UpdateTask(ctx context.Context, ref TaskRef, patch Patch, comm
 				return err
 			}
 			newTask.Priority = norm
+		}
+		if patch.Blocked != nil {
+			if old.ClaimKey == "" {
+				return fmt.Errorf("%w: blocked requires an active claim", ErrValidation)
+			}
+			newTask.Blocked = *patch.Blocked
 		}
 
 		statusChanged := false
@@ -1373,6 +1645,8 @@ func (s *Service) UpdateTask(ctx context.Context, ref TaskRef, patch Patch, comm
 		}
 		if old.Status == store.StatusDoing && newTask.Status != store.StatusDoing {
 			newTask.TakenBy = ""
+			newTask.ClaimKey = ""
+			newTask.Blocked = false
 		} else if old.Status != store.StatusDoing && newTask.Status == store.StatusDoing {
 			if caller != "" {
 				newTask.TakenBy = caller
@@ -1384,9 +1658,14 @@ func (s *Service) UpdateTask(ctx context.Context, ref TaskRef, patch Patch, comm
 			if *patch.Archived && old.ArchivedAt.IsZero() {
 				newTask.ArchivedAt = time.Now().UTC()
 				newTask.TakenBy = ""
+				newTask.ClaimKey = ""
+				newTask.Blocked = false
 			} else if !*patch.Archived && !old.ArchivedAt.IsZero() {
 				newTask.ArchivedAt = time.Time{}
 			}
+		}
+		if patch.Blocked != nil && newTask.ClaimKey == "" {
+			return fmt.Errorf("%w: blocked requires an active claim", ErrValidation)
 		}
 
 		newTask.WaitsOn = effectiveWaits

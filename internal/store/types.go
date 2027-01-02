@@ -60,6 +60,8 @@ type Task struct {
 	DueDate     string
 	URL         string
 	TakenBy     string
+	ClaimKey    string
+	Blocked     bool
 	Status      TaskStatus
 	Tags        []string
 	Human       bool
