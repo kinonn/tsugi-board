@@ -328,8 +328,7 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 
 type patchTaskRequest struct {
 	service.Patch
-	Comment  *string `json:"comment,omitempty"`
-	Position *int    `json:"position,omitempty"`
+	Comment *string `json:"comment,omitempty"`
 }
 
 func patchIsEmpty(p service.Patch) bool {
@@ -345,13 +344,13 @@ func (s *Server) handlePatchTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ref := service.TaskRef(r.PathValue("ref"))
-	if req.Position != nil && *req.Position < 0 {
+	if req.Patch.Position != nil && *req.Patch.Position < 0 {
 		writeError(w, http.StatusBadRequest, "service: validation failed: position must be non-negative")
 		return
 	}
 	hasOther := req.Comment != nil || !patchIsEmpty(req.Patch)
-	if req.Position != nil && !hasOther {
-		out, err := s.svc.Reorder(r.Context(), ref, *req.Position)
+	if req.Patch.Position != nil && !hasOther {
+		out, err := s.svc.Reorder(r.Context(), ref, *req.Patch.Position, req.Patch.Claim, req.Patch.Force)
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -363,13 +362,6 @@ func (s *Server) handlePatchTask(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, err)
 		return
-	}
-	if req.Position != nil {
-		out, err = s.svc.Reorder(r.Context(), ref, *req.Position)
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

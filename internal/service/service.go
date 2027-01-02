@@ -148,6 +148,7 @@ type Patch struct {
 	Escalated   *bool             `json:"escalated,omitempty"`
 	Archived    *bool             `json:"archived,omitempty"`
 	Blocked     *bool             `json:"blocked,omitempty"`
+	Position    *int              `json:"position,omitempty"`
 	// Claim and Force are control fields for mutating a claimed task; they are
 	// never persisted.
 	Claim string `json:"claim,omitempty"`
@@ -294,9 +295,20 @@ func Project(t store.TaskView, comments []store.Comment, settings store.Settings
 		out.Priority = &v
 	}
 	if len(t.WaitsOnRefs) > 0 {
-		refs := append([]string(nil), t.WaitsOnRefs...)
-		out.WaitingOn = refs
 		out.WaitsOn = append([]string(nil), t.WaitsOnRefs...)
+		waiting := make([]string, 0, len(t.WaitsOnTargets))
+		for _, target := range t.WaitsOnTargets {
+			if target.Archived || target.Status == store.StatusDone {
+				continue
+			}
+			if target.Status == store.StatusClosed && settings.ClosedEnabled {
+				continue
+			}
+			waiting = append(waiting, target.Ref)
+		}
+		if len(waiting) > 0 {
+			out.WaitingOn = waiting
+		}
 	}
 	return out
 }
@@ -1458,12 +1470,16 @@ func (s *Service) UpdateTask(ctx context.Context, ref TaskRef, patch Patch, comm
 	hasPatch := patch.Title != nil || patch.Description != nil || patch.DueDate != nil ||
 		patch.Status != nil || patch.Tags != nil || patch.URL != nil || patch.Human != nil ||
 		patch.Priority != nil || patch.Project != nil || patch.WaitsOn != nil ||
-		patch.Escalated != nil || patch.Archived != nil || patch.Blocked != nil
+		patch.Escalated != nil || patch.Archived != nil || patch.Blocked != nil ||
+		patch.Position != nil
 	if !hasPatch && comment == nil {
 		return TaskOut{}, fmt.Errorf("%w: empty update", ErrValidation)
 	}
 	if patch.Title != nil && strings.TrimSpace(*patch.Title) == "" {
 		return TaskOut{}, fmt.Errorf("%w: title is required", ErrValidation)
+	}
+	if patch.Position != nil && *patch.Position < 0 {
+		return TaskOut{}, fmt.Errorf("%w: position must be non-negative", ErrValidation)
 	}
 
 	var out TaskOut
@@ -1512,6 +1528,9 @@ func (s *Service) UpdateTask(ctx context.Context, ref TaskRef, patch Patch, comm
 		}
 		if patch.URL != nil {
 			newTask.URL = *patch.URL
+		}
+		if patch.Position != nil {
+			newTask.Position = *patch.Position
 		}
 		if patch.Tags != nil {
 			newTask.Tags = append([]string{}, (*patch.Tags)...)
@@ -1944,7 +1963,8 @@ func (s *Service) SetSettings(ctx context.Context, patch SettingsPatch, caller .
 }
 
 // Reorder changes a task's position without emitting an event (pure reorder).
-func (s *Service) Reorder(ctx context.Context, ref TaskRef, position int) (TaskOut, error) {
+// A claimed task needs its matching claim key unless force is true.
+func (s *Service) Reorder(ctx context.Context, ref TaskRef, position int, claim string, force bool) (TaskOut, error) {
 	if position < 0 {
 		return TaskOut{}, fmt.Errorf("%w: position must be non-negative", ErrValidation)
 	}
@@ -1957,6 +1977,9 @@ func (s *Service) Reorder(ctx context.Context, ref TaskRef, position int) (TaskO
 		tv, err := s.taskTx(ctx, tx, ref)
 		if err != nil {
 			return err
+		}
+		if tv.ClaimKey != "" && !force && !claimKeyMatches(tv.ClaimKey, claim) {
+			return claimedError(tv)
 		}
 		updated := tv.Task
 		updated.Tags = append([]string{}, tv.Tags...)

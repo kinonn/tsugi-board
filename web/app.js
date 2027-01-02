@@ -184,7 +184,7 @@ const I18N = {
     whatsNew1: 'Board and list views with drag-and-drop reorder, multi-select, rubber-band selection, and live long-poll updates.',
     whatsNew2: 'Task panel with safe Markdown preview, tags, waits-on picker, comments, image paste/drop upload, and move-to-project.',
     whatsNew3: 'Settings for columns, priority, property visibility, theme, language, and event retention — shared by every client.',
-    whatsNew4: 'Agent surface: six MCP tools over the same service rules as REST. Anything hidden in settings is withheld from agents too.',
+    whatsNew4: 'Agent surface: eight MCP tools over the same service rules as REST, including keyed claims. Anything hidden in settings is withheld from agents too.',
     aboutSection: 'About',
     aboutBody: 'TsugiBoard is a server-first kanban board for humans in a browser and coding agents over MCP. This build is original code.',
     aboutTrust: 'There is no login. Anyone who can reach this port can read and write the board, including agents over MCP. Deploy only on a trusted LAN or Tailscale tailnet.',
@@ -369,7 +369,7 @@ const I18N = {
     whatsNew1: '看板和列表视图：拖放排序、多选、框选以及长轮询实时更新。',
     whatsNew2: '任务面板：安全 Markdown 预览、标签、等待任务选择器、评论、图片粘贴/拖放上传以及移动项目。',
     whatsNew3: '设置：列、优先级、属性可见性、主题、语言和事件保留数量，所有客户端共享。',
-    whatsNew4: '代理接口：六个 MCP 工具与 REST 使用同一套业务规则。设置中隐藏的属性同样不会提供给代理。',
+    whatsNew4: '代理接口：八个 MCP 工具与 REST 使用同一套业务规则，包括带密钥的领取。设置中隐藏的属性同样不会提供给代理。',
     aboutSection: '关于',
     aboutBody: 'TsugiBoard 是面向浏览器中的人类和通过 MCP 连接的编程代理的服务端优先看板。本实现为原创净室代码，未使用上游源码或资源。',
     aboutTrust: '没有登录。任何能访问此端口的人都可以读写看板，包括通过 MCP 的代理。请仅在可信 LAN 或 Tailscale 网络部署。',
@@ -995,15 +995,9 @@ function buildTaskRefMap(tasks) {
 }
 
 function isWaitingTask(task, refMap) {
-  const refs = effectiveWaits(task);
-  if (!refs.length) return false;
-  return refs.some((ref) => {
-    const target = refMap.get(String(ref).toLowerCase());
-    if (!target) return true;
-    if (target.status === 'done') return false;
-    if (target.status === 'closed' && state.settings.closed_enabled) return false;
-    return true;
-  });
+  // waiting_on is the service-resolved list of unfinished blockers; an absent
+  // field means no blockers are currently unresolved.
+  return !!(task && Array.isArray(task.waiting_on) && task.waiting_on.length > 0);
 }
 
 /* ---- Sidebar ---- */
@@ -1756,7 +1750,7 @@ function listRowHTML(task, cols, colStyle, refMap) {
         if (dueBadge) badges.push(dueBadge);
         if (task.archived_at) badges.push(`<span class="badge badge-archived">${escapeHTML(t('archived'))}</span>`);
         if (task.blocked) badges.push(`<span class="badge badge-blocked">${escapeHTML(t('blocked'))}</span>`);
-        if (task.claimed && task.taken_by) badges.push(`<span class="badge">${escapeHTML(t('takenBy'))} ${escapeHTML(task.taken_by)}</span>`);
+        if (task.taken_by) badges.push(`<span class="badge">${escapeHTML(t('takenBy'))} ${escapeHTML(task.taken_by)}</span>`);
         if (task.escalated) badges.push(`<span class="badge badge-escalated">${escapeHTML(t('escalated'))}</span>`);
         if (waiting) badges.push(`<span class="badge">${escapeHTML(t('waitingOn'))}</span>`);
         return `<div class="col-title list-title-cell"><span class="list-title-text" title="${escapeAttr(task.title)}">${escapeHTML(task.title)}</span>${badges.join('')}</div>`;
@@ -2777,7 +2771,7 @@ async function applySettingsPatch(patch) {
     renderSidebar();
     renderTopbar();
     renderSettings();
-    await loadBoard();
+    await refreshAfterTaskChange();
     if (state.panel.open && !state.panel.dirty) await reloadPanelDetail(true);
     showToast(t('settingsSaved'), 'ok');
   } catch (err) {
@@ -2861,6 +2855,10 @@ async function openSearchResult(index) {
   const task = state.search.results[index];
   if (!task) return;
   closeSearch();
+  if (state.view === 'home') {
+    await openTaskPanel(task.ref);
+    return;
+  }
   if (state.activeProject !== task.project) {
     state.activeProject = task.project;
     saveActiveProject();
@@ -2917,7 +2915,7 @@ function homeTaskRowHTML(task, refMap) {
   if (task.human) badges.push(`<span class="badge badge-human">${escapeHTML(t('human'))}</span>`);
   if (task.escalated) badges.push(`<span class="badge badge-escalated">${escapeHTML(t('escalated'))}</span>`);
   if (waiting) badges.push(`<span class="badge">${escapeHTML(t('waitingOn'))}</span>`);
-  if (task.claimed && task.taken_by) {
+  if (task.taken_by) {
     badges.push(`<span class="badge">${escapeHTML(t('takenBy'))} ${escapeHTML(task.taken_by)}</span>`);
   }
   const project = state.projects.find((p) => p.slug === task.project);
@@ -3049,6 +3047,7 @@ async function loadHome() {
 
 async function openHome() {
   hideProjectMenu();
+  state.activeProject = null;
   state.selectedIds.clear();
   state.selectionAnchor = null;
   state.quickAdd = null;

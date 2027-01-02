@@ -950,7 +950,7 @@ components:
           description: Optional atomic handoff comment (max 16384 bytes, non-empty if present).
         position:
           type: integer
-          description: Pure reorder when used alone (emits no event).
+          description: Reorder position; a pure position request emits no event. Claimed tasks require claim or force here too.
 
     ClaimRequest:
       type: object

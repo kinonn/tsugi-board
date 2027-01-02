@@ -1383,8 +1383,22 @@ func TestArchivedBlockerResolvesWaits(t *testing.T) {
 	if err != nil || len(waiting) != 1 || waiting[0].Ref != dependent.Ref {
 		t.Fatalf("is:waiting before archive = %+v err=%v", waiting, err)
 	}
+	beforeArchive, _, err := svc.GetTask(ctx, service.TaskRef(dependent.Ref))
+	if err != nil {
+		t.Fatalf("GetTask dependent before archive: %v", err)
+	}
+	if len(beforeArchive.WaitsOn) != 1 || len(beforeArchive.WaitingOn) != 1 || beforeArchive.WaitingOn[0] != blocker.Ref {
+		t.Fatalf("waiting_on before archive = %v / %v, want unresolved %s", beforeArchive.WaitingOn, beforeArchive.WaitsOn, blocker.Ref)
+	}
 	if _, err := svc.UpdateTask(ctx, service.TaskRef(blocker.Ref), service.Patch{Archived: ptr(true)}, nil, "human"); err != nil {
 		t.Fatalf("archive blocker: %v", err)
+	}
+	afterArchive, _, err := svc.GetTask(ctx, service.TaskRef(dependent.Ref))
+	if err != nil {
+		t.Fatalf("GetTask dependent after archive: %v", err)
+	}
+	if len(afterArchive.WaitsOn) != 1 || len(afterArchive.WaitingOn) != 0 {
+		t.Fatalf("archived blocker: waits_on=%v waiting_on=%v, want raw edge kept and no unresolved blockers", afterArchive.WaitsOn, afterArchive.WaitingOn)
 	}
 	waiting, err = svc.ListTasks(ctx, "is:waiting", "wait")
 	if err != nil || len(waiting) != 0 {
@@ -1587,5 +1601,48 @@ func TestEnforcedClaimsLifecycleAndLocking(t *testing.T) {
 	waitingTask := mustCreate(t, svc, service.CreateInput{Project: "claims", Title: "waiting", WaitsOn: []string{blocker.Ref}}, "human")
 	if _, _, err := svc.ClaimTask(ctx, service.TaskRef(waitingTask.Ref), "agent", "", false); err == nil {
 		t.Fatal("claiming a waiting task succeeded")
+	}
+}
+
+func TestConcurrentClaimTask(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := openService(t)
+	mustProject(t, svc, "Race")
+	task := mustCreate(t, svc, service.CreateInput{Project: "race", Title: "only one"}, "human")
+
+	type result struct {
+		key string
+		err error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 2)
+	var wg sync.WaitGroup
+	for _, caller := range []string{"agent-a", "agent-b"} {
+		wg.Add(1)
+		go func(caller string) {
+			defer wg.Done()
+			<-start
+			_, key, err := svc.ClaimTask(ctx, service.TaskRef(task.Ref), caller, "", false)
+			results <- result{key: key, err: err}
+		}(caller)
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	successes, claimed := 0, 0
+	for r := range results {
+		if r.err == nil {
+			successes++
+			if r.key == "" {
+				t.Error("winning claim returned empty key")
+			}
+		} else if errors.Is(r.err, service.ErrClaimed) {
+			claimed++
+		} else {
+			t.Errorf("unexpected claim error: %v", r.err)
+		}
+	}
+	if successes != 1 || claimed != 1 {
+		t.Fatalf("concurrent claim successes=%d claimed-errors=%d, want 1/1", successes, claimed)
 	}
 }

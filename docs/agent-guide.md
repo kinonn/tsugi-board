@@ -83,8 +83,10 @@ returns 404 while the REST API and web UI keep working.
   clears it. `archived_at` is present only on archived tasks.
 - `human: true` means human-owned: agents must leave that task alone;
   `next_task` skips it.
-- `waits_on` lists refs of tasks in the same project that block this task.
-  `waiting_on` is the resolved list of currently unfinished blockers.
+- `waits_on` lists every ref of tasks in the same project that block this
+  task. `waiting_on` is the resolved list of currently unfinished blockers
+  (done, archived, or closed-when-enabled blockers are excluded); it is
+  omitted when nothing blocks the task.
 - `taken_by` is set when a task enters `doing` (MCP client name, or `human`
   from the UI/REST) and cleared whenever it leaves `doing`. `claimed: true`
   means an active keyed claim exists; `blocked: true` means its holder marked
@@ -250,13 +252,16 @@ the key you were given when claiming):
 }
 ```
 
-**Hand back unfinished** (releases the claim and returns to todo):
+**Hand back unfinished** (release the claim and return to todo via
+`release_task`, then leave a separate comment-only `update_task` call):
 
 ```json
 { "ref": "api#12", "claim": "<key>", "force": false }
 ```
 
-using the `release_task` tool, with a handoff comment via `update_task`.
+```json
+{ "ref": "api#12", "comment": "Completed: explored fix\nRemaining: implement\nVerified: none\nNext step: resume from this note" }
+```
 
 Typical loop: `list_projects` → `next_task` (optionally with `project`) →
 keep the returned `claim` key → `get_task` to read existing comments → do the

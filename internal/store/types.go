@@ -89,14 +89,24 @@ type StageEntry struct {
 	EnteredAt time.Time
 }
 
+// WaitTarget is the status/archival snapshot of a task that another task
+// waits on, used to project the resolved waiting_on list.
+type WaitTarget struct {
+	ID       int64
+	Ref      string
+	Status   TaskStatus
+	Archived bool
+}
+
 // TaskView is a task with its project slug and comment/image counts.
 type TaskView struct {
 	Task
-	ProjectSlug  string
-	CommentCount int
-	ImageCount   int
-	WaitsOnRefs  []string
-	StageHistory []StageEntry
+	ProjectSlug    string
+	CommentCount   int
+	ImageCount     int
+	WaitsOnRefs    []string
+	WaitsOnTargets []WaitTarget
+	StageHistory   []StageEntry
 }
 
 // Ref returns the public task reference using the view's project slug.
